@@ -106,7 +106,9 @@ fi
 # ======================================================================
 section "Новое ядро: DKMS сам собирает модуль для него"
 # другое семейство ядра (обычное вместо cloud, у Ubuntu — HWE) — как установка обновления ядра
-if vm "grep -q '^ID=ubuntu' /etc/os-release"; then NEWK="linux-image-generic-hwe-24.04 linux-headers-generic-hwe-24.04"
+if vm "grep -q '^ID=ubuntu' /etc/os-release"; then
+    UVER=$(vm ". /etc/os-release; echo \$VERSION_ID")
+    NEWK="linux-image-generic-hwe-$UVER linux-headers-generic-hwe-$UVER"
 else NEWK="linux-image-$ARCH linux-headers-$ARCH"; fi
 before=$(vm "ls /lib/modules")
 out=$(vm "DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends $NEWK 2>&1"); rc=$?
