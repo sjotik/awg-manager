@@ -21,10 +21,10 @@ Debian 12, Debian 13, Ubuntu 22.04, Ubuntu 24.04.
 
 ## Установка
 
-Скачай пакет нужной архитектуры со страницы [Releases](../../releases) и проверь контрольную сумму:
+Скачай со страницы [Releases](../../releases) пакет нужной архитектуры и файл `SHA256SUMS`, проверь контрольную сумму:
 
 ```bash
-sha256sum -c awg-manager_0.1.0_amd64.deb.sha256
+sha256sum -c SHA256SUMS --ignore-missing
 sudo apt install ./awg-manager_0.1.0_amd64.deb
 sudo awg-manager setup
 ```

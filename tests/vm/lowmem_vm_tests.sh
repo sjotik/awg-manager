@@ -8,7 +8,6 @@ set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 IMG="${1:-$PWD/cache/debian-13-genericcloud-amd64.qcow2}"
 PKG=awg-manager
-ROOT=/opt/$PKG
 DMS=awg-manager-amneziawg
 DEB=$(ls ../../dist/${PKG}_*_amd64.deb 2>/dev/null | sort -V | tail -n 1)
 [[ -n "$DEB" ]] || { echo "нет пакета в dist/: build/build.sh awg amd64"; exit 1; }

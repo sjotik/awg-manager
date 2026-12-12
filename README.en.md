@@ -21,10 +21,10 @@ Requires root. Python 3.10 or newer (shipped by default on these systems), no ex
 
 ## Installation
 
-Download the package for your architecture from [Releases](../../releases) and verify the checksum:
+Download the package for your architecture and the `SHA256SUMS` file from [Releases](../../releases), then verify the checksum:
 
 ```bash
-sha256sum -c awg-manager_0.1.0_amd64.deb.sha256
+sha256sum -c SHA256SUMS --ignore-missing
 sudo apt install ./awg-manager_0.1.0_amd64.deb
 sudo awg-manager setup
 ```
