@@ -1,0 +1,7 @@
+# Минимальный Python на поддерживаемых системах — 3.10 (Ubuntu 22.04)
+target-version = "py310"
+line-length = 130
+
+[lint]
+select = ["E", "F", "W", "B"]
+ignore = ["E501"]

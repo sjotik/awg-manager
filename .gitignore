@@ -1,0 +1,10 @@
+# сборка и тесты: в репозиторий не попадает
+build/out/
+dist/
+tests/vm/cache/
+tests/*.log
+tests/vm/*.log
+tests/summary_*.txt
+__pycache__/
+.ruff_cache/
+PLAN.md

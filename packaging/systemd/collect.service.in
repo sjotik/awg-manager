@@ -1,0 +1,7 @@
+[Unit]
+Description=@TITLE@ traffic snapshot (@PKG@)
+ConditionPathExists=@ROOT@/etc/server
+
+[Service]
+Type=oneshot
+ExecStart=@ROOT@/bin/@PKG@ collect --quiet

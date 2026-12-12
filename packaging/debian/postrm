@@ -1,0 +1,23 @@
+#!/bin/sh
+set -e
+case "$1" in
+    remove)
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        ;;
+    purge)
+        if [ -d /opt/@PKG@ ]; then
+            backup="/root/@PKG@-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+            # umask 077: архив с ключами сразу создаётся с правами 600
+            if (umask 077; tar -czf "$backup" --exclude=@PKG@/engine --exclude=@PKG@/kmod -C /opt @PKG@) 2>/dev/null; then
+                echo "@PKG@: backup saved to $backup"
+                rm -rf /opt/@PKG@
+            else
+                # без копии данные не удаляем: ключи сервера и клиентов не восстановить
+                rm -f "$backup"
+                echo "@PKG@: could not save a backup to /root, data kept in /opt/@PKG@" >&2
+            fi
+        fi
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        ;;
+esac
+exit 0

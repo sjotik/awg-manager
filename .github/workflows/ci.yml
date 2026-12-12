@@ -1,0 +1,87 @@
+# Каждый push и pull request: линтеры, сборка пакетов, полный набор тестов на Debian 13 amd64,
+# модуль ядра AmneziaWG — в контейнере и в виртуальной машине Debian 13 (KVM).
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: |
+          sudo apt-get install -y -qq shellcheck
+          shellcheck -S warning -x build/*.sh tests/*.sh tests/vm/*.sh packaging/debian/postinst packaging/debian/prerm packaging/debian/postrm packaging/amneziawg-go-run
+      - name: python
+        run: |
+          python3 -m compileall -q src/vpnmanager
+          pipx run ruff check src/vpnmanager
+
+  test:
+    needs: lint
+    strategy:
+      fail-fast: false
+      matrix:
+        proto: [awg, wg]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: cache AmneziaWG binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/out/awg-amd64
+            build/out/kmod-src
+          key: awg-bin-amd64-${{ hashFiles('build/binaries.sh', 'build/kmod-src.sh') }}
+      - name: build packages
+        run: |
+          [ -x build/out/awg-amd64/awg ] || build/binaries.sh amd64
+          build/build.sh wg
+          build/build.sh awg amd64
+      - name: main
+        run: tests/run_tests.sh ${{ matrix.proto }} debian:trixie
+      - name: maintenance
+        run: tests/manage_tests.sh ${{ matrix.proto }} debian:trixie
+      - name: import
+        run: tests/import_tests.sh ${{ matrix.proto }} debian:trixie
+      - name: uninstall
+        run: tests/uninstall_tests.sh ${{ matrix.proto }} debian:trixie
+      - name: qa
+        run: tests/qa_tests.sh ${{ matrix.proto }} debian:trixie
+      - name: firewall (nftables, iptables)
+        run: tests/firewall_tests.sh ${{ matrix.proto }} debian:trixie
+      - name: kernel module (container)
+        if: matrix.proto == 'awg'
+        run: tests/kmod_tests.sh debian:trixie
+
+  kmod-vm:
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: build package
+        run: build/build.sh awg amd64
+      - name: VM image
+        run: |
+          docker build -q -t vpnm-qemu tests/vm
+          tests/vm/image.sh debian-13
+      - name: kernel module in VM (Debian 13)
+        run: tests/vm/kmod_vm_tests.sh tests/vm/cache/debian-13-genericcloud-amd64.qcow2
+      - name: firewalld in VM
+        run: |
+          build/build.sh wg
+          tests/vm/firewall_vm_tests.sh awg
+          tests/vm/firewall_vm_tests.sh wg

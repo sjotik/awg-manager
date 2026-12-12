@@ -1,0 +1,13 @@
+# Сервер: дистрибутив с systemd. Зависимости пакета ставит сам apt при установке .deb.
+ARG BASE=debian:trixie
+FROM ${BASE}
+ENV DEBIAN_FRONTEND=noninteractive container=docker
+# Таймауты apt: зеркало может зависнуть, тест не должен висеть часами
+# Без рекомендуемых пакетов: на Ubuntu 22.04 wireguard-tools рекомендует модуль ядра, и в контейнере без ядра
+# apt ставит целое ядро Linux и бесконечно собирает для него initramfs. На настоящем сервере рекомендацию
+# закрывает установленное ядро. Нашему пакету рекомендуемые не нужны: ufw уже есть, qrencode ставит setup.
+RUN printf 'Acquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nAcquire::Retries "3";\nAPT::Install-Recommends "false";\n' > /etc/apt/apt.conf.d/99timeouts \
+ && apt-get update -qq && apt-get install -y -qq systemd systemd-sysv dbus ufw sqlite3 procps iputils-ping kmod curl ca-certificates tzdata >/dev/null \
+ && apt-get clean
+STOPSIGNAL SIGRTMIN+3
+CMD ["/lib/systemd/systemd"]

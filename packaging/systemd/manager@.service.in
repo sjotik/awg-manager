@@ -1,0 +1,19 @@
+[Unit]
+Description=@TITLE@ VPN %i (@PKG@)
+Documentation=@HOMEPAGE@
+After=network-online.target nss-lookup.target
+Wants=network-online.target
+ConditionPathExists=@ROOT@/etc/%i.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+@ENV@
+# Пересылку пакетов только включаем и никогда не выключаем: на сервере могут быть другие VPN
+ExecStartPre=/usr/sbin/sysctl -q -w net.ipv4.ip_forward=1
+ExecStart=@QUICK@ up @ROOT@/etc/%i.conf
+ExecStop=@QUICK@ down @ROOT@/etc/%i.conf
+ExecReload=@ROOT@/bin/@PKG@ reload
+
+[Install]
+WantedBy=multi-user.target

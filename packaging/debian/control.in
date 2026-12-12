@@ -1,0 +1,14 @@
+Package: @PKG@
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: @MAINTAINER@
+Section: net
+Priority: optional
+Depends: @DEPENDS@
+Recommends: qrencode, ufw
+Homepage: @HOMEPAGE@
+Description: @TITLE@ server and client manager
+ Sets up a @TITLE@ VPN server and manages its clients from one command:
+ setup, add, remove, list, show (config and QR code), monthly traffic
+ statistics, interactive menu, Russian and English interface, JSON output.
+ Everything lives in /opt/@PKG@.

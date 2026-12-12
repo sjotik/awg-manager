@@ -1,0 +1,6 @@
+#!/bin/sh
+# Запуск amneziawg-go для awg-quick: своя сборка из engine/ (setup --engine build), иначе из пакета.
+# engine/ не входит в пакет, поэтому обновление пакета сборку не затирает.
+root="${0%/bin/*}"
+[ -x "$root/engine/amneziawg-go" ] && exec "$root/engine/amneziawg-go" "$@"
+exec "$root/bin/amneziawg-go" "$@"

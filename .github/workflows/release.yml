@@ -1,0 +1,145 @@
+# Тег vX.Y.Z (и раз в сутки): пакеты под amd64 и arm64, тесты на собранных пакетах по всей матрице
+# Debian 12/13, Ubuntu 22.04/24.04; публикация в Releases только если всё прошло.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: build packages
+        run: |
+          build/binaries.sh ${{ matrix.arch }}
+          build/kmod-src.sh
+          build/build.sh awg ${{ matrix.arch }}
+          [ "${{ matrix.arch }}" = amd64 ] && build/build.sh wg || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.arch }}
+          path: dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: awg-bin-${{ matrix.arch }}
+          path: build/out/awg-${{ matrix.arch }}/
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        os: ["debian:bookworm", "debian:trixie", "ubuntu:22.04", "ubuntu:24.04"]
+        proto: [awg, wg]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: dist/
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: awg-bin-${{ matrix.arch }}
+          path: build/out/awg-${{ matrix.arch }}/
+      - run: chmod +x build/out/awg-${{ matrix.arch }}/*
+      - name: main
+        run: tests/run_tests.sh ${{ matrix.proto }} ${{ matrix.os }}
+      - name: maintenance
+        run: tests/manage_tests.sh ${{ matrix.proto }} ${{ matrix.os }}
+      - name: import
+        run: tests/import_tests.sh ${{ matrix.proto }} ${{ matrix.os }}
+      - name: uninstall
+        run: tests/uninstall_tests.sh ${{ matrix.proto }} ${{ matrix.os }}
+      - name: qa
+        run: tests/qa_tests.sh ${{ matrix.proto }} ${{ matrix.os }}
+      - name: firewall (nftables, iptables)
+        run: tests/firewall_tests.sh ${{ matrix.proto }} ${{ matrix.os }}
+      - name: kernel module (container)
+        if: matrix.proto == 'awg'
+        run: tests/kmod_tests.sh ${{ matrix.os }}
+
+  # модуль ядра по-настоящему: Debian — в виртуальной машине (KVM), Ubuntu — прямо на раннере
+  # (раннер GitHub — сама виртуальная машина со своим ядром). Debian arm64 не проверяется:
+  # на arm64-раннерах нет KVM, а без него ВМ слишком медленная.
+  kmod-vm:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [debian-12, debian-13]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-amd64
+          path: dist/
+      - name: enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: VM image
+        run: |
+          docker build -q -t vpnm-qemu tests/vm
+          tests/vm/image.sh ${{ matrix.image }}
+      - name: kernel module in VM
+        run: tests/vm/kmod_vm_tests.sh tests/vm/cache/${{ matrix.image }}-genericcloud-amd64.qcow2
+
+  kmod-host:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-22.04 }
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-22.04-arm }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-${{ matrix.arch }}
+          path: dist/
+      - name: kernel module on the runner
+        run: KMOD_TARGET=host tests/vm/kmod_vm_tests.sh
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, kmod-vm, kmod-host]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: dist/
+          merge-multiple: true
+      - name: checksums
+        run: cd dist && rm -f *.sha256 && sha256sum *.deb > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.deb
+            dist/SHA256SUMS

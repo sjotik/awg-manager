@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+case "$1" in
+    remove|deconfigure)
+        /opt/@PKG@/bin/@PKG@ _prerm || true
+        # кэш байт-кода Python не принадлежит пакету: без этого dpkg не сможет удалить каталог lib
+        find /opt/@PKG@/lib -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
+        ;;
+    upgrade)
+        # обновление: VPN не останавливаем
+        ;;
+esac
+exit 0

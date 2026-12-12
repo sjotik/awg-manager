@@ -1,0 +1,8 @@
+#!/usr/bin/python3
+# @PKG@ — точка входа
+import sys
+
+sys.path.insert(0, "@ROOT@/lib")
+from vpnmanager.cli import main  # noqa: E402
+
+sys.exit(main("@PROTO@"))
