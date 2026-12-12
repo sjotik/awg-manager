@@ -97,7 +97,7 @@ eq "$(srv "ufw status | grep -c 'ALLOW FWD'")" 2 "одно правило пер
 fresh
 srv "DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq ufw >/dev/null 2>&1"
 out=$(std_setup); rc=$?
-check "без ufw: установка прошла с сообщением" bash -c "(( $rc == 0 )) && grep -q 'ufw не установлен' <<< \"\$1\"" _ "$out"
+check "без ufw: установка прошла с сообщением" bash -c "(( $rc == 0 )) && grep -q 'ufw и firewalld не найдены' <<< \"\$1\"" _ "$out"
 srv "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ufw >/dev/null 2>&1"
 
 # ======================================================================

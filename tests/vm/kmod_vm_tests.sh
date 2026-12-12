@@ -87,7 +87,7 @@ check "у пира есть рукопожатие и трафик" vm "$ROOT/bi
 sh_netns() { vm "sh /root/netns.sh"; }
 reboot_into() {   # $1 — ядро (необязательно); имя пункта меню берётся из grub.cfg (Debian и Ubuntu называют по-разному)
     [[ -n "${1:-}" ]] && vm "sub=\$(grep -m1 '^submenu ' /boot/grub/grub.cfg | cut -d\"'\" -f2)
-        ent=\$(grep -E \"menuentry '[^']*with Linux $1'\" /boot/grub/grub.cfg | head -n 1 | cut -d\"'\" -f2)
+        ent=\$(grep -F \"with Linux $1'\" /boot/grub/grub.cfg | grep -m1 'menuentry ' | cut -d\"'\" -f2)
         grub-reboot \"\$sub>\$ent\""
     ./vm.sh reboot || bad "ВМ после перезагрузки не ответила"
     sh_netns
