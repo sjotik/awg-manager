@@ -70,7 +70,8 @@ for line in sys.stdin:
         # исходники модуля ядра: собираются на сервере через DKMS (awg-manager engine kernel)
         mkdir -p "$opt/kmod" && cp -R build/out/kmod-src/. "$opt/kmod/"
         find "$opt/kmod" -type d -exec chmod 755 {} + && find "$opt/kmod" -type f -exec chmod 644 {} +
-        unit outbound@ "$pkg-outbound@"    # туннели каскада к выходным серверам
+        unit outbound@ "$pkg-outbound@"    # туннели каскада к выходным серверам (proto.cascade)
+        unit cascade "$pkg-cascade"        # правила каскада при загрузке
     fi
 
     subst packaging/debian/control.in > "$stage/DEBIAN/control"

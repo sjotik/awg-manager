@@ -12,7 +12,7 @@ import shutil
 import time
 from datetime import date
 
-from . import conf, i18n, netutil, system, ui
+from . import cascade, conf, i18n, netutil, system, ui
 from .i18n import t
 from .setup import OBF_KEYS, OBF_KEYS_2
 from .util import Fail, atomic_write, read_kv, run, run_ok, write_kv, write_tar
@@ -187,6 +187,7 @@ def do_import(ctx, conf_path=None, names_file=None):
     ctx.save_clients(rows)
     ctx.write_format_version()
     atomic_write(ctx.conf_path, new_text)
+    cascade.sync(ctx)                           # остался файл включённости от прежней установки — правила по новым данным
 
     # SaveConfig = true: при остановке wg-quick/awg-quick перезаписывает исходный конфиг текущим
     # состоянием интерфейса. Запоминаем файл до остановки и возвращаем его байт в байт.
@@ -226,6 +227,9 @@ def rollback(ctx, quiet=False):
     system.systemctl("disable", "--now", p.collect_timer, check=False)
     system.systemctl("disable", "--now", ctx.unit, check=False)
     system.systemctl("reset-failed", ctx.unit, check=False)
+    if cascade.enabled(ctx):                    # после отката менеджер не настроен: его каскад не нужен
+        cascade.teardown(ctx)
+        system.systemctl("disable", cascade.unit(ctx), check=False)
     if info.get("legacy_enabled") == "yes":
         system.systemctl("enable", info["legacy_unit"], check=False)
     system.systemctl("start", info["legacy_unit"], check=False)

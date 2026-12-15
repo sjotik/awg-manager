@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 
-from . import (JSON_SCHEMA, __version__, clients, engine, firewall, i18n, importer, kmod, manage, outbound,
+from . import (JSON_SCHEMA, __version__, cascade, clients, engine, firewall, i18n, importer, kmod, manage, outbound,
                setup as setup_mod, system, traffic, ui)
 from .i18n import t
 from .proto import PROTOS
@@ -50,6 +50,10 @@ def build_parser(proto):
         ob.add_argument("action", nargs="?", choices=["add", "remove", "list"], default="list")
         ob.add_argument("name", nargs="?")
         ob.add_argument("--conf")
+        cs = sub.add_parser("cascade", parents=[common], add_help=False)
+        cs.add_argument("state", nargs="?", choices=["on", "off"])
+        up = sub.add_parser("_outbound-up", parents=[common], add_help=False)
+        up.add_argument("iface")
 
     a = sub.add_parser("add", parents=[common], add_help=False)
     a.add_argument("name", nargs="?")
@@ -104,7 +108,7 @@ def build_parser(proto):
     rs = sub.add_parser("restore", parents=[common], add_help=False)
     rs.add_argument("file")
 
-    for name in ("restart", "start", "stop", "reload", "help", "status", "_postinst", "_prerm"):
+    for name in ("restart", "start", "stop", "reload", "help", "status", "_postinst", "_prerm", "_cascade-boot"):
         sub.add_parser(name, parents=[common], add_help=False)
     return ap
 
@@ -118,7 +122,7 @@ def help_text(ctx):
     awg = ctx.proto.bundled_bins
     return (t("help").replace("{prog}", ctx.prog).replace("{engine}", t("help_engine") if awg else "")
             .replace("{engine_cmd}", t("help_engine_cmd") if awg else "")
-            .replace("{outbound}", t("help_outbound") if ctx.proto.cascade else ""))
+            .replace("{outbound}", t("help_outbound") + t("help_cascade") if ctx.proto.cascade else ""))
 
 
 # ---------- служба ----------
@@ -142,6 +146,10 @@ def pkg_postinst(ctx):
     s = ctx.server()
     if ctx.proto.bundled_bins and s.get("engine") == "kernel":
         _postinst_kmod(ctx)
+    try:
+        cascade.sync(ctx)                       # до запуска VPN; не встал — VPN не запустится (ExecStartPre)
+    except Fail as e:
+        print(ui.error_text(e.key, *e.args_), file=sys.stderr)
     system.systemctl("enable", ctx.unit, check=False)
     system.systemctl("enable", ctx.proto.collect_timer, check=False)
     if not system.unit_active(ctx.unit):
@@ -182,6 +190,12 @@ def pkg_prerm(ctx):
     system.systemctl("disable", "--now", ctx.proto.collect_timer, check=False)
     system.systemctl("disable", "--now", ctx.unit, check=False)
     outbound.stop_all(ctx)
+    if cascade.enabled(ctx):                    # VPN уже остановлен; файл включённости остаётся в данных
+        try:
+            cascade.teardown(ctx)
+        except (Fail, OSError):
+            pass
+        system.systemctl("disable", cascade.unit(ctx), check=False)
     if ctx.proto.bundled_bins:
         try:
             kmod.remove(ctx, quiet=True)
@@ -344,6 +358,19 @@ def dispatch(ctx, a):
             return engine.engine_cmd(ctx, a.target)
     if cmd == "outbound":
         return outbound_cmd(ctx, a)
+    if cmd == "cascade":
+        if a.state is None:
+            cascade.show(ctx)
+        else:
+            with Lock(ctx.lock_path):
+                cascade.turn(ctx, a.state == "on")
+        return EXIT_OK
+    if cmd == "_cascade-boot":                  # служба каскада и ExecStartPre VPN: правила до запуска VPN
+        cascade.boot(ctx)
+        return EXIT_OK
+    if cmd == "_outbound-up":                   # ExecStartPost службы outbound'а
+        cascade.outbound_up(ctx, a.iface)
+        return EXIT_OK
     if cmd == "add":
         with Lock(ctx.lock_path):
             try:
@@ -453,13 +480,17 @@ def outbound_cmd(ctx, a):
         if not a.conf:
             raise Fail("bad_args", "outbound add NAME --conf FILE", code=EXIT_USAGE)
         with Lock(ctx.lock_path):
-            outbound.add(ctx, a.name, a.conf)
+            outbound.add(ctx, a.name, a.conf, on_saved=lambda: cascade.sync(ctx))   # сразу в выборе каскада
         return EXIT_OK
     if not ui.yes_mode() and ui.interactive() and not ui.ask_yes_no(t("ob_q_remove", a.name), False):
         ui.say("cancelled")
         return EXIT_OK
     with Lock(ctx.lock_path):
         outbound.remove(ctx, a.name)
+        if cascade.enabled(ctx):
+            cascade.sync(ctx)
+            if not outbound.rows(ctx):
+                ui.warn("cascade_all_removed", ctx.prog)
     return EXIT_OK
 
 

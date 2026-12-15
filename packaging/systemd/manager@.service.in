@@ -11,6 +11,8 @@ RemainAfterExit=yes
 @ENV@
 # Пересылку пакетов только включаем и никогда не выключаем: на сервере могут быть другие VPN
 ExecStartPre=/usr/sbin/sysctl -q -w net.ipv4.ip_forward=1
+# Каскад (awg-manager): правила до запуска VPN; не встали — VPN не запускается. Без каскада ничего не делает
+ExecStartPre=@ROOT@/bin/@PKG@ _cascade-boot
 ExecStart=@QUICK@ up @ROOT@/etc/%i.conf
 ExecStop=@QUICK@ down @ROOT@/etc/%i.conf
 ExecReload=@ROOT@/bin/@PKG@ reload

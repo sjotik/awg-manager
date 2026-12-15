@@ -8,7 +8,7 @@ import tempfile
 import time
 from datetime import date, datetime, timezone
 
-from . import __version__, conf, engine, firewall, i18n, kmod, netutil, outbound, system, traffic, ui
+from . import __version__, cascade, conf, engine, firewall, i18n, kmod, netutil, outbound, system, traffic, ui
 from .clients import client_conf_text, public_view, valid_name
 from .i18n import t
 from .setup import backup as setup_backup
@@ -281,6 +281,8 @@ def status(ctx, engine_only=False):
             conn.close()
         if p.bundled_bins:
             st.update(engine_info(ctx, s))
+        if p.cascade:
+            st["cascade"] = cascade.state(ctx)
     if ui.json_mode():
         ui.emit_json({"status": st})
         return
@@ -295,6 +297,8 @@ def status(ctx, engine_only=False):
                  [t("st_firewall"), _firewall_text(st)],
                  [t("st_collect"), t("st_collect_v", st["collect_interval"], st["last_collect"] or t("never"),
                                      st["next_collect"] or "—")]]
+        if p.cascade:
+            rows.append([t("st_cascade"), cascade.text(st["cascade"], ctx.prog)])
         if p.bundled_bins:
             rows += engine_rows(st)
     else:
@@ -345,6 +349,8 @@ def restore(ctx, path):
             ui.say("backup_saved", setup_backup(ctx, "restore"))
         system.systemctl("disable", "--now", ctx.unit, check=False)
         outbound.stop_all(ctx)                  # пока конфиги на месте: после замены etc их не снять
+        if cascade.enabled(ctx):
+            cascade.teardown(ctx)               # правила по прежним данным: интерфейс, outbound'ы
         if old_server and system.manages_firewall(old_server):
             firewall.drop(ctx, old_server.get("port"), old_server.get("wan_iface"))
         ctx.ensure_dirs()
@@ -359,6 +365,10 @@ def restore(ctx, path):
                     for f in files:
                         os.chmod(os.path.join(root, f), 0o600)
         s = ctx.server()
+        try:
+            cascade.sync(ctx)                   # каскад из архива — до запуска VPN
+        except Fail as e:
+            raise Fail("cascade_blocks_vpn", t(e.key, *e.args_), ctx.prog) from None
         system.systemctl("enable", ctx.unit, check=False)
         system.systemctl("start", ctx.unit, check=False)
         system.systemctl("enable", "--now", p.collect_timer, check=False)    # после purge таймер выключен

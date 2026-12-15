@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import time
 
-from . import engine as engine_mod, firewall, i18n, kmod, netutil, system, ui
+from . import cascade, engine as engine_mod, firewall, i18n, kmod, netutil, system, ui
 from .conf import normalize
 from .i18n import t
 from .util import Fail, atomic_write, run, write_tar
@@ -258,6 +258,8 @@ def setup(ctx, a):
         ui.say("backup_saved", backup(ctx, "setup-force"))
         old_unit, old_conf = ctx.unit, ctx.conf_path
         system.systemctl("disable", "--now", old_unit, check=False)
+        if cascade.enabled(ctx):
+            cascade.teardown(ctx)               # правила привязаны к прежним интерфейсу и подсети
         if old_conf != os.path.join(ctx.etc, ctx.proto.iface + ".conf") and os.path.exists(old_conf):
             os.unlink(old_conf)
         if os.path.exists(os.path.join(ctx.etc, "import")):
@@ -296,6 +298,7 @@ def setup(ctx, a):
     ctx.save_clients([])
     ctx.write_format_version()
     atomic_write(ctx.conf_path, server_conf(ctx, s))
+    cascade.sync(ctx)                           # каскад остаётся включённым — с новыми интерфейсом и подсетью
 
     system.systemctl("daemon-reload", check=False)
     system.systemctl("enable", ctx.unit, check=False)

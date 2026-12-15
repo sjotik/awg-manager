@@ -1,0 +1,290 @@
+"""Каскад: трафик клиентов уходит в интернет только через outbound'ы (только awg-manager).
+
+Схема (проверена прототипом tests/cascade/proto.sh):
+  клиент → awg0 → [prerouting] новое соединение не в подсеть клиентов: цепочка pick ставит метку соединения
+                  (conntrack, биты MASK) = номер outbound'а; каждый пакет получает метку соединения
+          → [ip rule] fwmark N/MASK → таблица 100+N: default dev obN (маршрут ставится при подъёме outbound'а)
+          → [forward] из awg0 — только в outbound'ы и обратно в awg0, иначе drop: нет выбора, outbound не поднят
+                      или маршрута нет — клиенты заблокированы, напрямую не выходят; соединения мёртвого
+                      outbound'а (набор dead) обрываются
+          → [postrouting] masquerade в obN; MSS по MTU маршрута
+  Из outbound'а (выходной сервер не доверенный) внутрь — только ответы на наши соединения.
+Включённость — файл etc/cascade. Таблица ставится службой каскада в начале загрузки, до сети, и перед каждым
+запуском VPN (ExecStartPre основной службы): не встала — VPN не запускается, клиенты напрямую не выходят.
+"""
+
+import ipaddress
+import json
+import os
+import re
+import subprocess
+
+from . import outbound, system, ui
+from .i18n import t
+from .util import Fail, atomic_write, run, run_ok
+
+SHIFT = 24
+MASK = 0x7F << SHIFT            # свои биты метки (0xff0000 занят Tailscale)
+RULE_PRIO = 1000                # приоритет ip rule outbound'а N: RULE_PRIO + N
+TABLE_BASE = 100                # таблица маршрутов outbound'а N: TABLE_BASE + N
+
+
+def mark(n: int) -> int:
+    return n << SHIFT
+
+
+def table(n: int) -> int:
+    return TABLE_BASE + n
+
+
+def _flag(ctx):
+    return os.path.join(ctx.etc, "cascade")
+
+
+def enabled(ctx) -> bool:
+    return ctx.proto.cascade and os.path.isfile(_flag(ctx))
+
+
+def nft_table(ctx) -> str:
+    return f"{ctx.proto.nft_prefix}-cascade"
+
+
+def unit(ctx) -> str:
+    return f"{ctx.proto.package}-cascade.service"
+
+
+def _ids(ctx) -> list:
+    return sorted(int(r["id"]) for r in outbound.rows(ctx))
+
+
+# ---------- nftables ----------
+def selection(ctx, alive, dead=()) -> str:
+    """Выбор для новых соединений и мёртвые outbound'ы — одной транзакцией nft (её же применит наблюдатель).
+    Сейчас: случайно между живыми; нет живых — цепочка пуста, новые соединения блокируются."""
+    T = nft_table(ctx)
+    lines = [f"flush chain ip {T} pick", f"flush set ip {T} dead"]
+    if alive:
+        m = ", ".join(f"{i} : {mark(n):#x}" for i, n in enumerate(alive))
+        lines.append(f"add rule ip {T} pick ct mark set numgen random mod {len(alive)} map {{ {m} }}")
+    if dead:
+        lines.append(f"add element ip {T} dead {{ {', '.join(f'{mark(n):#x}' for n in dead)} }}")
+    return "\n".join(lines) + "\n"
+
+
+def _ruleset(ctx, ids) -> str:
+    """Таблица каскада целиком. В текст попадают только сгенерированные значения: номера, подсеть из ipaddress,
+    проверенное имя интерфейса клиентов."""
+    T, cl = nft_table(ctx), ctx.iface
+    net = ipaddress.IPv4Network(ctx.server()["subnet"], strict=False)
+    names = ", ".join(f'"ob{n}"' for n in ids)
+    ifs = f"elements = {{ {names} }}" if ids else ""
+    return f"""add table ip {T}
+delete table ip {T}
+table ip {T} {{
+    set obifs {{ type ifname; {ifs} }}
+    set dead {{ type mark; }}
+    chain pick {{ }}
+    chain prerouting {{
+        type filter hook prerouting priority mangle; policy accept;
+        iifname "{cl}" ip daddr != {net} ct state new jump pick
+        iifname "{cl}" ct mark and {MASK:#x} != 0 meta mark set ct mark and {MASK:#x}
+    }}
+    chain input {{
+        type filter hook input priority filter - 1; policy accept;
+        iifname @obifs ct state invalid,new drop
+    }}
+    chain forward {{
+        type filter hook forward priority filter - 1; policy accept;
+        iifname @obifs ct state invalid,new drop
+        iifname "{cl}" ct mark and {MASK:#x} @dead meta l4proto tcp reject with tcp reset
+        iifname "{cl}" ct mark and {MASK:#x} @dead drop
+        iifname "{cl}" oifname @obifs tcp flags syn / syn,rst tcp option maxseg size set rt mtu
+        iifname "{cl}" oifname != @obifs oifname != "{cl}" counter drop
+    }}
+    chain postrouting {{
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname @obifs masquerade
+    }}
+}}
+"""
+
+
+# ---------- ip rule и маршруты ----------
+def _rule_spec(n) -> list:
+    return ["fwmark", f"{mark(n):#x}/{MASK:#x}", "lookup", str(table(n)), "priority", str(RULE_PRIO + n)]
+
+
+def _our_rules() -> tuple:
+    """(номера outbound'ов с правильными правилами, полные описания наших устаревших или искажённых правил)."""
+    try:
+        rules = json.loads(run(["ip", "-j", "-4", "rule", "show"], check=False) or "[]")
+    except ValueError:
+        return set(), []
+    good, bad = set(), []
+    for r in rules:
+        prio, mask = r.get("priority", 0), str(r.get("fwmask", "")).lower()
+        if not (RULE_PRIO < prio <= RULE_PRIO + outbound.MAX_ID and mask == f"{MASK:#x}"):
+            continue
+        n = prio - RULE_PRIO
+        if str(r.get("fwmark", "")).lower() == f"{mark(n):#x}" and str(r.get("table", "")) == str(table(n)):
+            good.add(n)
+        else:
+            bad.append(["fwmark", f"{r.get('fwmark')}/{mask}", "lookup", str(r.get("table")), "priority", str(prio)])
+    return good, bad
+
+
+def _sync_rules(ids):
+    """ip rule ровно для данных outbound'ов: лишние снять (полным описанием — не задеть чужие), недостающие добавить."""
+    good, bad = _our_rules()
+    for spec in bad + [_rule_spec(n) for n in good - set(ids)]:
+        run(["ip", "rule", "del", *spec], check=False)
+    try:
+        for n in sorted(set(ids) - good):
+            run(["ip", "rule", "add", *_rule_spec(n)])
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise Fail("cascade_rule_failed", (getattr(e, "stderr", "") or str(e)).strip()) from None
+
+
+def _route(n):
+    """Маршрут в таблицу outbound'а и мягкая проверка источника на нём (ответы приходят с внешних адресов).
+    Итоговое значение — максимум из all и интерфейса, 2 и есть максимум."""
+    name = f"ob{n}"
+    run(["ip", "route", "replace", "default", "dev", name, "table", str(table(n))])
+    with open(f"/proc/sys/net/ipv4/conf/{name}/rp_filter", "w") as f:
+        f.write("2")
+
+
+def outbound_up(ctx, name):
+    """ExecStartPost службы outbound'а: маршрут; при включённом каскаде — и его ip rule
+    (вдруг их снял systemd-networkd или кто-то ещё)."""
+    m = re.fullmatch(r"ob([1-9][0-9]?)", name)
+    if not m:
+        raise Fail("bad_args", "obN", code=2)
+    n = int(m.group(1))
+    _route(n)
+    if enabled(ctx):
+        good, _ = _our_rules()
+        if n not in good:
+            _sync_rules(sorted(good | {n}))
+
+
+# ---------- ufw ----------
+def _ufw_sync(ctx, ids):
+    """Разрешения ufw «awg0 → obN» ровно для данных outbound'ов. Свои правила узнаём по комментарию;
+    show added видит правила и при выключенном ufw."""
+    if not system.ufw_present():
+        return
+    want = {(ctx.iface, f"ob{n}") for n in ids} if ids and system.manages_firewall(ctx.server()) else set()
+    have = set(re.findall(rf"^ufw route allow in on (\S+) out on (ob[0-9]+) comment '{re.escape(ctx.proto.package)}'$",
+                          run(["ufw", "show", "added"], check=False), re.M))
+    for i, o in have - want:
+        run(["ufw", "--force", "route", "delete", "allow", "in", "on", i, "out", "on", o], check=False)
+    for i, o in want - have:
+        run(["ufw", "route", "allow", "in", "on", i, "out", "on", o, "comment", ctx.proto.package], check=False)
+
+
+# ---------- применение ----------
+def apply(ctx, firewall=True):
+    """Поставить каскад по текущему списку outbound'ов: таблица и выбор одной транзакцией, затем ip rule,
+    маршруты поднятых outbound'ов и ufw. До ip rule помеченный трафик идёт в основную таблицу и блокируется."""
+    ids = _ids(ctx)
+    try:
+        run(["nft", "-f", "-"], input=_ruleset(ctx, ids) + selection(ctx, ids))
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise Fail("cascade_nft_failed", (getattr(e, "stderr", "") or str(e)).strip()) from None
+    _sync_rules(ids)
+    for n in ids:                               # поднятым — маршрут сразу; остальным его поставит их служба при подъёме
+        if system.iface_up(f"ob{n}"):
+            try:
+                _route(n)
+            except (OSError, subprocess.CalledProcessError):
+                pass                            # интерфейс есть, но ещё не поднят (загрузка)
+    if firewall:
+        _ufw_sync(ctx, ids)
+
+
+def teardown(ctx):
+    """Снять таблицу, ip rule и разрешения ufw. Файл включённости не трогается (prerm, restore, setup)."""
+    run(["nft", "delete", "table", "ip", nft_table(ctx)], check=False)
+    _sync_rules([])
+    _ufw_sync(ctx, [])
+
+
+def boot(ctx):
+    """Служба каскада при загрузке и ExecStartPre основной службы: таблица и ip rule (правила ufw хранит сам ufw).
+    Ошибка — код возврата не 0, и VPN не запустится."""
+    if enabled(ctx) and ctx.configured():
+        apply(ctx, firewall=False)
+
+
+def sync(ctx):
+    """Привести систему к файлу включённости: после on/off, изменения outbound'ов, установки пакета, restore, setup."""
+    if not ctx.proto.cascade or not ctx.configured():
+        return
+    if enabled(ctx):
+        apply(ctx)
+        if not system.unit_active(unit(ctx)):      # активная служба перезапускается вместе с nftables.service
+            system.systemctl("enable", "--now", unit(ctx), check=False)
+        return
+    if system.unit_enabled(unit(ctx)) or system.unit_active(unit(ctx)):
+        system.systemctl("disable", "--now", unit(ctx), check=False)
+    if _table_present(ctx) or any(_our_rules()):
+        teardown(ctx)
+
+
+# ---------- состояние ----------
+def _table_present(ctx) -> bool:
+    return run_ok(["nft", "list", "table", "ip", nft_table(ctx)])
+
+
+def _up(ctx, ids) -> list:
+    st = outbound.states(ctx) if ids else {}
+    return [n for n in ids if f"ob{n}" in st]
+
+
+def state(ctx) -> dict:
+    ids = _ids(ctx)
+    on = enabled(ctx)
+    rules_ok = on and _table_present(ctx) and set(ids) <= _our_rules()[0]
+    return {"enabled": on, "rules_ok": rules_ok, "outbounds_total": len(ids), "outbounds_up": len(_up(ctx, ids))}
+
+
+def text(st, prog) -> str:
+    if not st["enabled"]:
+        return t("cascade_off")
+    s = t("cascade_on_v", st["outbounds_total"], st["outbounds_up"])
+    return s if st["rules_ok"] else s + " — " + t("cascade_no_rules", prog)
+
+
+def show(ctx):
+    ctx.require_configured()
+    st = state(ctx)
+    if ui.json_mode():
+        ui.emit_json({"cascade": st})
+    else:
+        print(f"{t('st_cascade')}: {text(st, ctx.prog)}")
+
+
+def turn(ctx, on: bool):
+    ctx.require_configured()
+    if on and not outbound.rows(ctx):
+        raise Fail("cascade_no_outbounds", ctx.prog)
+    was = enabled(ctx)
+    if on:
+        atomic_write(_flag(ctx), "on\n")
+    elif was:
+        os.unlink(_flag(ctx))
+    try:
+        sync(ctx)
+    except Fail:
+        if on and not was:                       # только что включённый без правил не оставлять
+            os.unlink(_flag(ctx))
+            teardown(ctx)
+        raise
+    st = state(ctx)
+    if ui.json_mode():
+        ui.emit_json({"ok": True, "cascade": st})
+        return
+    ui.say("cascade_turned_on" if on else "cascade_turned_off")
+    if on and st["outbounds_up"] < st["outbounds_total"]:
+        ui.warn("cascade_some_down", st["outbounds_total"] - st["outbounds_up"], ctx.prog)

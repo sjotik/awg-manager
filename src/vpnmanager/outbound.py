@@ -198,7 +198,7 @@ def _check_address(ctx, addr, items):
 
 
 # ---------- состояние ----------
-def _states(ctx) -> dict:
+def states(ctx) -> dict:
     """{интерфейс: {'handshake', 'rx', 'tx'}} одним вызовом; нет интерфейса в выводе — не поднят."""
     try:
         out = run([ctx.proto.tool, "show", "all", "dump"], env=ctx.proto.env())
@@ -224,7 +224,8 @@ def _view(row, st) -> dict:
 
 
 # ---------- команды ----------
-def add(ctx, name, path):
+def add(ctx, name, path, on_saved=None):
+    """on_saved — после записи и запуска, до вывода результата (каскад пересобирает выбор)."""
     ctx.require_configured()
     if not valid_name(name):
         raise Fail("bad_nick", name or "")
@@ -246,12 +247,14 @@ def add(ctx, name, path):
 
     # Сам туннель безопасен и без каскада: маршрутов нет (Table = off), трафик в него не идёт
     system.systemctl("enable", "--now", unit(ctx, row), check=False)
+    if on_saved:
+        on_saved()
     if not ui.json_mode() and dropped:
         ui.warn("ob_dropped", ", ".join(dropped))
     if not system.unit_active(unit(ctx, row)):
         raise Fail("ob_start_failed", name, unit(ctx, row))       # запись остаётся: можно поправить и запустить
     if ui.json_mode():
-        ui.emit_json({"ok": True, "outbound": _view(row, _states(ctx)), "ignored_keys": dropped})
+        ui.emit_json({"ok": True, "outbound": _view(row, states(ctx)), "ignored_keys": dropped})
     else:
         ui.say("ob_added", name, t("ob_kind_" + kind), p["Endpoint"], iface(row))
 
@@ -280,7 +283,7 @@ def remove(ctx, name):
 def list_(ctx):
     ctx.require_configured()
     items = rows(ctx)
-    st = _states(ctx) if items else {}
+    st = states(ctx) if items else {}
     if ui.json_mode():
         ui.emit_json({"outbounds": [_view(r, st) for r in items]})
         return
