@@ -228,8 +228,8 @@ def rollback(ctx, quiet=False):
     system.systemctl("disable", "--now", ctx.unit, check=False)
     system.systemctl("reset-failed", ctx.unit, check=False)
     if cascade.enabled(ctx):                    # после отката менеджер не настроен: его каскад не нужен
+        cascade.stop_units(ctx)
         cascade.teardown(ctx)
-        system.systemctl("disable", cascade.unit(ctx), check=False)
     if info.get("legacy_enabled") == "yes":
         system.systemctl("enable", info["legacy_unit"], check=False)
     system.systemctl("start", info["legacy_unit"], check=False)

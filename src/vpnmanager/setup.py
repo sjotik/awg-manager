@@ -259,6 +259,7 @@ def setup(ctx, a):
         old_unit, old_conf = ctx.unit, ctx.conf_path
         system.systemctl("disable", "--now", old_unit, check=False)
         if cascade.enabled(ctx):
+            cascade.stop_units(ctx)             # наблюдатель вернул бы правила со старыми данными
             cascade.teardown(ctx)               # правила привязаны к прежним интерфейсу и подсети
         if old_conf != os.path.join(ctx.etc, ctx.proto.iface + ".conf") and os.path.exists(old_conf):
             os.unlink(old_conf)

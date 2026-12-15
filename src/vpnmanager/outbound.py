@@ -15,7 +15,7 @@ import subprocess
 import time
 from datetime import date
 
-from . import netutil, system, ui
+from . import netutil, obstate, system, ui
 from .clients import valid_name
 from .i18n import t
 from .store import read_csv, write_csv
@@ -215,12 +215,14 @@ def states(ctx) -> dict:
     return st
 
 
-def _view(row, st) -> dict:
+def _view(row, st, obs=None) -> dict:
     s = st.get(iface(row))
+    o = (obs or {}).get(int(row["id"]), {})
     return {"name": row["name"], "iface": iface(row), "kind": row["kind"], "endpoint": row["endpoint"],
             "address": row["address"], "added": row["added"], "up": s is not None,
             "latest_handshake": (s or {}).get("handshake") or None,
-            "rx_bytes": (s or {}).get("rx", 0), "tx_bytes": (s or {}).get("tx", 0)}
+            "rx_bytes": (s or {}).get("rx", 0), "tx_bytes": (s or {}).get("tx", 0),
+            "alive": o.get("alive"), "latency_ms": o.get("ms")}
 
 
 # ---------- команды ----------
@@ -284,8 +286,9 @@ def list_(ctx):
     ctx.require_configured()
     items = rows(ctx)
     st = states(ctx) if items else {}
+    obs = obstate.read(ctx) if items else {}
     if ui.json_mode():
-        ui.emit_json({"outbounds": [_view(r, st) for r in items]})
+        ui.emit_json({"outbounds": [_view(r, st, obs) for r in items]})
         return
     if not items:
         ui.say("ob_none", ctx.prog)
@@ -295,7 +298,10 @@ def list_(ctx):
     for r in items:
         s = st.get(iface(r))
         hs = t("ob_down") if s is None else ui.ago(now - s["handshake"]) if s["handshake"] else t("never")
-        out.append([r["name"], iface(r), t("ob_kind_" + r["kind"]), r["endpoint"], hs,
+        o = obs.get(int(r["id"]), {})
+        alive = "—" if o.get("alive") is None else t("ob_dead") if not o["alive"] else \
+            t("ob_alive_ms", round(o["ms"])) if o.get("ms") is not None else t("ob_alive")
+        out.append([r["name"], iface(r), t("ob_kind_" + r["kind"]), r["endpoint"], alive, hs,
                     ui.fmt_bytes((s or {}).get("rx", 0)), ui.fmt_bytes((s or {}).get("tx", 0)), r["added"]])
     ui.table(t("ob_header"), out)
 

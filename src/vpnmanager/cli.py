@@ -5,8 +5,8 @@ import os
 import subprocess
 import sys
 
-from . import (JSON_SCHEMA, __version__, cascade, clients, engine, firewall, i18n, importer, kmod, manage, outbound,
-               setup as setup_mod, system, traffic, ui)
+from . import (JSON_SCHEMA, __version__, balancer, cascade, clients, engine, firewall, i18n, importer, kmod, manage,
+               obstate, outbound, setup as setup_mod, system, traffic, ui)
 from .i18n import t
 from .proto import PROTOS
 from .store import Ctx
@@ -52,6 +52,9 @@ def build_parser(proto):
         ob.add_argument("--conf")
         cs = sub.add_parser("cascade", parents=[common], add_help=False)
         cs.add_argument("state", nargs="?", choices=["on", "off"])
+        bl = sub.add_parser("balancer", parents=[common], add_help=False)
+        bl.add_argument("mode", nargs="?", choices=list(obstate.MODES))
+        sub.add_parser("_balancer", parents=[common], add_help=False)
         up = sub.add_parser("_outbound-up", parents=[common], add_help=False)
         up.add_argument("iface")
 
@@ -122,7 +125,7 @@ def help_text(ctx):
     awg = ctx.proto.bundled_bins
     return (t("help").replace("{prog}", ctx.prog).replace("{engine}", t("help_engine") if awg else "")
             .replace("{engine_cmd}", t("help_engine_cmd") if awg else "")
-            .replace("{outbound}", t("help_outbound") + t("help_cascade") if ctx.proto.cascade else ""))
+            .replace("{outbound}", t("help_outbound") + t("help_cascade") + t("help_balancer") if ctx.proto.cascade else ""))
 
 
 # ---------- служба ----------
@@ -150,6 +153,8 @@ def pkg_postinst(ctx):
         cascade.sync(ctx)                       # до запуска VPN; не встал — VPN не запустится (ExecStartPre)
     except Fail as e:
         print(ui.error_text(e.key, *e.args_), file=sys.stderr)
+    if ctx.proto.cascade:
+        system.systemctl("try-restart", obstate.unit(ctx), check=False)   # обновление: наблюдатель с новым кодом
     system.systemctl("enable", ctx.unit, check=False)
     system.systemctl("enable", ctx.proto.collect_timer, check=False)
     if not system.unit_active(ctx.unit):
@@ -189,13 +194,14 @@ def pkg_prerm(ctx):
     """Удаление пакета (не обновление): остановить службу и таймер, снять правила ufw. Данные остаются."""
     system.systemctl("disable", "--now", ctx.proto.collect_timer, check=False)
     system.systemctl("disable", "--now", ctx.unit, check=False)
+    if cascade.enabled(ctx):                    # наблюдатель — до outbound'ов: не чинить то, что снимаем
+        cascade.stop_units(ctx)
     outbound.stop_all(ctx)
     if cascade.enabled(ctx):                    # VPN уже остановлен; файл включённости остаётся в данных
         try:
             cascade.teardown(ctx)
         except (Fail, OSError):
             pass
-        system.systemctl("disable", cascade.unit(ctx), check=False)
     if ctx.proto.bundled_bins:
         try:
             kmod.remove(ctx, quiet=True)
@@ -364,6 +370,16 @@ def dispatch(ctx, a):
         else:
             with Lock(ctx.lock_path):
                 cascade.turn(ctx, a.state == "on")
+        return EXIT_OK
+    if cmd == "balancer":
+        if a.mode is None:
+            balancer.show(ctx)
+        else:
+            with Lock(ctx.lock_path):
+                balancer.set_mode(ctx, a.mode)
+        return EXIT_OK
+    if cmd == "_balancer":                      # служба наблюдателя
+        balancer.serve(ctx)
         return EXIT_OK
     if cmd == "_cascade-boot":                  # служба каскада и ExecStartPre VPN: правила до запуска VPN
         cascade.boot(ctx)

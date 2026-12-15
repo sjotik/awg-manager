@@ -8,7 +8,7 @@ import tempfile
 import time
 from datetime import date, datetime, timezone
 
-from . import __version__, cascade, conf, engine, firewall, i18n, kmod, netutil, outbound, system, traffic, ui
+from . import __version__, balancer, cascade, conf, engine, firewall, i18n, kmod, netutil, outbound, system, traffic, ui
 from .clients import client_conf_text, public_view, valid_name
 from .i18n import t
 from .setup import backup as setup_backup
@@ -16,6 +16,11 @@ from .util import Fail, atomic_write, read_kv, run
 
 # ---------- config ----------
 CONFIG_KEYS = ["lang", "qr", "default_dns", "keepalive", "endpoint", "collect_interval", "history_days"]
+CASCADE_KEYS = ["probe_targets"]
+
+
+def config_keys(ctx) -> list:
+    return CONFIG_KEYS + (CASCADE_KEYS if ctx.proto.cascade else [])
 
 
 def _check_value(key, value):
@@ -35,14 +40,20 @@ def _check_value(key, value):
         return value.strip() if sec >= 300 else None
     if key == "history_days":
         return value if value.isdigit() else None
+    if key == "probe_targets":                  # адреса проб outbound'ов: 1–4 IPv4, не адреса этого сервера
+        d = balancer.parse_targets(value, balancer.local_addresses())
+        return ",".join(d) if d else None
     return None
 
 
 def config_values(ctx) -> dict:
     c = ctx.config()
-    out = {k: c.get(k, "") for k in CONFIG_KEYS if k != "endpoint"}
+    keys = config_keys(ctx)
+    out = {k: c.get(k, "") for k in keys if k != "endpoint"}
     out["endpoint"] = ctx.server().get("endpoint", "") if ctx.configured() else ""
-    return {k: out[k] for k in CONFIG_KEYS}
+    if "probe_targets" in keys:
+        out["probe_targets"] = ",".join(balancer.targets(ctx))
+    return {k: out[k] for k in keys}
 
 
 def config_cmd(ctx, action, key=None, value=None):
@@ -54,8 +65,8 @@ def config_cmd(ctx, action, key=None, value=None):
         else:
             ui.table(t("config_header"), [[k, v, t("cfg_" + k)] for k, v in vals.items()])
         return
-    if key not in CONFIG_KEYS:
-        raise Fail("config_unknown_key", key, ", ".join(CONFIG_KEYS), code=2)
+    if key not in config_keys(ctx):
+        raise Fail("config_unknown_key", key, ", ".join(config_keys(ctx)), code=2)
     if action == "get":
         if ui.json_mode():
             ui.emit_json({key: vals[key]})
@@ -348,6 +359,8 @@ def restore(ctx, path):
         if ctx.configured():
             ui.say("backup_saved", setup_backup(ctx, "restore"))
         system.systemctl("disable", "--now", ctx.unit, check=False)
+        if cascade.enabled(ctx):
+            cascade.stop_units(ctx)             # наблюдатель не должен читать etc во время замены
         outbound.stop_all(ctx)                  # пока конфиги на месте: после замены etc их не снять
         if cascade.enabled(ctx):
             cascade.teardown(ctx)               # правила по прежним данным: интерфейс, outbound'ы

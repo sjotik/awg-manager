@@ -18,7 +18,7 @@ build_one() {
     local pkg="${proto}-manager" title iface quick depends env
     if [[ "$proto" == awg ]]; then
         title=AmneziaWG; iface=awg0; quick="/opt/$pkg/bin/awg-quick"
-        depends="python3 (>= 3.10), iproute2, nftables, procps"
+        depends="python3 (>= 3.10), iproute2, nftables, procps, conntrack"
         env="Environment=PATH=/opt/$pkg/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=WG_QUICK_USERSPACE_IMPLEMENTATION=/opt/$pkg/bin/amneziawg-go-run
 Environment=WG_SUDO=1"
@@ -72,6 +72,7 @@ for line in sys.stdin:
         find "$opt/kmod" -type d -exec chmod 755 {} + && find "$opt/kmod" -type f -exec chmod 644 {} +
         unit outbound@ "$pkg-outbound@"    # туннели каскада к выходным серверам (proto.cascade)
         unit cascade "$pkg-cascade"        # правила каскада при загрузке
+        unit balancer "$pkg-balancer"      # наблюдатель каскада: пробы, выбор outbound'а
     fi
 
     subst packaging/debian/control.in > "$stage/DEBIAN/control"

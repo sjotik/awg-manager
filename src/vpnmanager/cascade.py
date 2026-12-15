@@ -8,7 +8,9 @@
                       или маршрута нет — клиенты заблокированы, напрямую не выходят; соединения мёртвого
                       outbound'а (набор dead) обрываются
           → [postrouting] masquerade в obN; MSS по MTU маршрута
-  Из outbound'а (выходной сервер не доверенный) внутрь — только ответы на наши соединения.
+  Из outbound'а (выходной сервер не доверенный) внутрь новые соединения не открываются; клиентам не пересылается
+  и то, что conntrack не узнал (invalid). Сам сервер invalid принимает: ответы его проб через туннель бывают
+  такими (замечено на стенде), лишнее отбросит его же стек.
 Включённость — файл etc/cascade. Таблица ставится службой каскада в начале загрузки, до сети, и перед каждым
 запуском VPN (ExecStartPre основной службы): не встала — VPN не запускается, клиенты напрямую не выходят.
 """
@@ -19,7 +21,7 @@ import os
 import re
 import subprocess
 
-from . import outbound, system, ui
+from . import obstate, outbound, system, ui
 from .i18n import t
 from .util import Fail, atomic_write, run, run_ok
 
@@ -58,14 +60,14 @@ def _ids(ctx) -> list:
 
 
 # ---------- nftables ----------
-def selection(ctx, alive, dead=()) -> str:
-    """Выбор для новых соединений и мёртвые outbound'ы — одной транзакцией nft (её же применит наблюдатель).
-    Сейчас: случайно между живыми; нет живых — цепочка пуста, новые соединения блокируются."""
+def selection(ctx, alive, dead=(), gen="random") -> str:
+    """Выбор для новых соединений и мёртвые outbound'ы — одной транзакцией nft (её применяет и наблюдатель).
+    gen: random — случайно между живыми, inc — по кругу; нет живых — цепочка пуста, новые соединения блокируются."""
     T = nft_table(ctx)
     lines = [f"flush chain ip {T} pick", f"flush set ip {T} dead"]
     if alive:
         m = ", ".join(f"{i} : {mark(n):#x}" for i, n in enumerate(alive))
-        lines.append(f"add rule ip {T} pick ct mark set numgen random mod {len(alive)} map {{ {m} }}")
+        lines.append(f"add rule ip {T} pick ct mark set numgen {gen} mod {len(alive)} map {{ {m} }}")
     if dead:
         lines.append(f"add element ip {T} dead {{ {', '.join(f'{mark(n):#x}' for n in dead)} }}")
     return "\n".join(lines) + "\n"
@@ -91,7 +93,7 @@ table ip {T} {{
     }}
     chain input {{
         type filter hook input priority filter - 1; policy accept;
-        iifname @obifs ct state invalid,new drop
+        iifname @obifs ct state new drop
     }}
     chain forward {{
         type filter hook forward priority filter - 1; policy accept;
@@ -185,11 +187,12 @@ def _ufw_sync(ctx, ids):
 
 # ---------- применение ----------
 def apply(ctx, firewall=True):
-    """Поставить каскад по текущему списку outbound'ов: таблица и выбор одной транзакцией, затем ip rule,
-    маршруты поднятых outbound'ов и ufw. До ip rule помеченный трафик идёт в основную таблицу и блокируется."""
+    """Поставить каскад по текущему списку outbound'ов: таблица и выбор (по состоянию наблюдателя) одной
+    транзакцией, затем ip rule, маршруты поднятых outbound'ов и ufw. До ip rule помеченный трафик идёт
+    в основную таблицу и блокируется."""
     ids = _ids(ctx)
     try:
-        run(["nft", "-f", "-"], input=_ruleset(ctx, ids) + selection(ctx, ids))
+        run(["nft", "-f", "-"], input=_ruleset(ctx, ids) + selection(ctx, *obstate.choice(ctx, ids)))
     except (OSError, subprocess.CalledProcessError) as e:
         raise Fail("cascade_nft_failed", (getattr(e, "stderr", "") or str(e)).strip()) from None
     _sync_rules(ids)
@@ -210,6 +213,23 @@ def teardown(ctx):
     _ufw_sync(ctx, [])
 
 
+def heal(ctx, ids) -> bool:
+    """Для наблюдателя: правила каскада пропали (nft flush, снятые ip rule) — вернуть; маршруты поднятых
+    outbound'ов в их таблицах. True — что-то возвращали."""
+    healed = False
+    if not run_ok(["nft", "list", "chain", "ip", nft_table(ctx), "pick"]) or not set(ids) <= _our_rules()[0]:
+        apply(ctx, firewall=False)
+        healed = True
+    routes = run(["ip", "-4", "-o", "route", "show", "table", "all", "default"], check=False)
+    for n in ids:
+        if f"dev ob{n} table {table(n)}" not in routes and system.iface_up(f"ob{n}"):
+            try:
+                _route(n)
+            except (OSError, subprocess.CalledProcessError):
+                pass
+    return healed
+
+
 def boot(ctx):
     """Служба каскада при загрузке и ExecStartPre основной службы: таблица и ip rule (правила ufw хранит сам ufw).
     Ошибка — код возврата не 0, и VPN не запустится."""
@@ -223,13 +243,19 @@ def sync(ctx):
         return
     if enabled(ctx):
         apply(ctx)
-        if not system.unit_active(unit(ctx)):      # активная служба перезапускается вместе с nftables.service
-            system.systemctl("enable", "--now", unit(ctx), check=False)
+        for u in (unit(ctx), obstate.unit(ctx)):  # служба каскада перезапускается вместе с nftables.service
+            if not system.unit_active(u):
+                system.systemctl("enable", "--now", u, check=False)
         return
-    if system.unit_enabled(unit(ctx)) or system.unit_active(unit(ctx)):
-        system.systemctl("disable", "--now", unit(ctx), check=False)
+    stop_units(ctx)
     if _table_present(ctx) or any(_our_rules()):
         teardown(ctx)
+
+
+def stop_units(ctx):
+    for u in (obstate.unit(ctx), unit(ctx)):
+        if system.unit_enabled(u) or system.unit_active(u):
+            system.systemctl("disable", "--now", u, check=False)
 
 
 # ---------- состояние ----------
@@ -246,13 +272,19 @@ def state(ctx) -> dict:
     ids = _ids(ctx)
     on = enabled(ctx)
     rules_ok = on and _table_present(ctx) and set(ids) <= _our_rules()[0]
-    return {"enabled": on, "rules_ok": rules_ok, "outbounds_total": len(ids), "outbounds_up": len(_up(ctx, ids))}
+    obs = obstate.read(ctx) if on else {}
+    return {"enabled": on, "rules_ok": rules_ok, "outbounds_total": len(ids), "outbounds_up": len(_up(ctx, ids)),
+            "balancer": obstate.mode(ctx), "observer": on and system.unit_active(obstate.unit(ctx)),
+            "outbounds_alive": sum(1 for n in ids if obs.get(n, {}).get("alive")) if obs else None}
 
 
 def text(st, prog) -> str:
     if not st["enabled"]:
         return t("cascade_off")
     s = t("cascade_on_v", st["outbounds_total"], st["outbounds_up"])
+    s += ", " + (t("cascade_alive_v", st["outbounds_alive"]) if st["outbounds_alive"] is not None
+                 else t("cascade_probing") if st["observer"] else t("cascade_no_observer"))
+    s += ", " + t("cascade_mode_v", t("bal_mode_" + st["balancer"]))
     return s if st["rules_ok"] else s + " — " + t("cascade_no_rules", prog)
 
 

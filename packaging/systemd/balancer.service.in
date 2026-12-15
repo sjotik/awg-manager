@@ -1,0 +1,14 @@
+[Unit]
+Description=@TITLE@ cascade balancer (@PKG@)
+Documentation=@HOMEPAGE@
+After=@PKG@-cascade.service
+ConditionPathExists=@ROOT@/etc/cascade
+
+[Service]
+Type=simple
+ExecStart=@ROOT@/bin/@PKG@ _balancer
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
