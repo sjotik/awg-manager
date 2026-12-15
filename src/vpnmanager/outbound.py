@@ -222,7 +222,9 @@ def _view(row, st, obs=None, best=None) -> dict:
             "address": row["address"], "added": row["added"], "up": s is not None,
             "latest_handshake": (s or {}).get("handshake") or None,
             "rx_bytes": (s or {}).get("rx", 0), "tx_bytes": (s or {}).get("tx", 0),
-            "alive": o.get("alive"), "latency_ms": o.get("avg", o.get("ms")), "selected": int(row["id"]) == best}
+            "alive": o.get("alive"), "latency_ms": o.get("avg", o.get("ms")), "selected": int(row["id"]) == best,
+            "load_bps": o["rate"] * 8 if isinstance(o.get("rate"), int) else None,
+            "share_pct": o.get("share") if isinstance(o.get("share"), int) else None}
 
 
 # ---------- команды ----------
@@ -288,6 +290,8 @@ def list_(ctx):
     st = states(ctx) if items else {}
     obs = obstate.read(ctx) if items else {}
     best = obstate.selected(ctx, [int(r["id"]) for r in items], obs) if obs else None
+    if obstate.mode(ctx) != "load":                 # файл мог остаться от режима load: до 5 с после смены
+        obs = {n: {**v, "share": None} for n, v in obs.items()}
     if ui.json_mode():
         ui.emit_json({"outbounds": [_view(r, st, obs, best) for r in items]})
         return
@@ -305,6 +309,8 @@ def list_(ctx):
             t("ob_alive_ms", round(ms)) if ms is not None else t("ob_alive")
         if int(r["id"]) == best:
             alive += ", " + t("ob_selected")
+        if isinstance(o.get("share"), int):
+            alive += ", " + t("ob_share", o["share"])
         out.append([r["name"], iface(r), t("ob_kind_" + r["kind"]), r["endpoint"], alive, hs,
                     ui.fmt_bytes((s or {}).get("rx", 0)), ui.fmt_bytes((s or {}).get("tx", 0)), r["added"]])
     ui.table(t("ob_header"), out)

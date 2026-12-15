@@ -6,7 +6,7 @@
 import json
 import time
 
-MODES = ("ping", "random", "roundrobin")
+MODES = ("ping", "random", "roundrobin", "load")
 INTERVAL = 5                    # секунд между проходами наблюдателя
 
 
@@ -29,8 +29,8 @@ def gen(m: str) -> str:
 
 
 def read(ctx, fresh=True) -> dict:
-    """{номер outbound'а: {'alive', 'ms', 'via', 'avg', 'avg_via', 'key', 'selected'}}. fresh — только если
-    наблюдатель писал недавно (с учётом длительности его прохода); иначе пусто."""
+    """{номер outbound'а: {'alive', 'ms', 'via', 'avg', 'avg_via', 'rate', 'weight', 'share', 'key', 'selected'}}.
+    fresh — только если наблюдатель писал недавно (с учётом длительности его прохода); иначе пусто."""
     try:
         with open(path(ctx)) as f:
             data = json.load(f)
@@ -53,8 +53,12 @@ def selected(ctx, ids, st=None):
 
 def choice(ctx, ids) -> tuple:
     """({куда новые соединения: вес}, мёртвые, numgen) для таблицы каскада по состоянию наблюдателя;
-    непроверенные — живые (решит первая проба). Режим ping — самый быстрый, если наблюдатель его выбрал."""
+    непроверенные — живые (решит первая проба). Режим ping — самый быстрый, если наблюдатель его выбрал;
+    load — доли наблюдателя."""
     st = read(ctx)
     live = [n for n in ids if st.get(n, {}).get("alive") is not False]
     best = selected(ctx, ids, st)
-    return ({best: 1} if best is not None else dict.fromkeys(live, 1)), [n for n in ids if n not in live], gen(mode(ctx))
+    pick = {best: 1} if best is not None else dict.fromkeys(live, 1)
+    if mode(ctx) == "load" and live and all(isinstance(st.get(n, {}).get("weight"), int) for n in live):
+        pick = {n: st[n]["weight"] for n in live}       # доли наблюдателя; у нового ещё нет — поровну
+    return pick, [n for n in ids if n not in live], gen(mode(ctx))

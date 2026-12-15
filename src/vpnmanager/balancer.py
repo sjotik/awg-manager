@@ -11,6 +11,11 @@
 способа). На другой — только если тот заметно быстрее (SWITCH_MS и SWITCH_PCT), проходит пробы без провалов
 и выбранный продержался HOLD; выбранный умер — сразу самый быстрый из живых. Самый быстрый считается во всех
 режимах, применяется только в ping: после переключения на ping выбор сразу готов.
+Режим load: нагрузка outbound'а — скорость его интерфейса (приём + передача, байт/с, сглаженная); доли новых
+соединений обратно пропорциональны нагрузке + LOAD_FLOOR (простаивающие делят поровну, ни один не получает 0);
+скорость неизвестна (интерфейс ещё не поднят, первый замер) — средняя доля. Доля одного — не больше LOAD_CAP
+равных: скорость показывает трафик, а не загруженность, и медленный выход, упёршийся в потолок, иначе
+выглядел бы свободным и забирал почти всё.
 Каждый проход: состояние в файл, затем выбор и набор dead одной транзакцией nft (TCP мёртвых рвётся сбросом),
 записи UDP/ICMP мёртвых удаляются из conntrack — потоки уходят на живые; правила каскада проверяются и
 возвращаются (nft flush, systemd-networkd снимает чужие ip rule). Запись в nft — под общей блокировкой без
@@ -39,10 +44,13 @@ OK_N = 3                        # удачных подряд — снова ж�
 ICMP_TIMEOUT = 1.0
 TCP_TIMEOUT = 2.0
 TCP_PORT = 443
-EWMA = 0.3                      # вес нового замера в сглаженной задержке
+EWMA = 0.3                      # вес нового замера в сглаженных задержке и скорости
 SWITCH_MS = 20                  # режим ping: другой outbound быстрее выбранного хотя бы на столько мс
 SWITCH_PCT = 0.3                # ... и на такую долю задержки выбранного
 HOLD = 30                       # ... и выбранный продержался хотя бы столько секунд (если жив)
+LOAD_FLOOR = 125_000             # режим load: 1 Мбит/с — масштаб, с которого нагрузка заметно сдвигает доли
+LOAD_CAP = 3                    # режим load: доля одного не больше стольких равных долей
+LOAD_TOTAL = 1000               # режим load: сумма весов в nft (точность долей)
 RESTART_AFTER = 60
 RESTART_EVERY = 300
 SO_MARK = 36                    # socket.SO_MARK есть не во всех сборках Python
@@ -154,6 +162,7 @@ class Observer:
     def __init__(self, ctx):
         self.ctx = ctx
         # номер: {alive, fail, ok, ms, via — последняя проба; avg, avg_via — сглаженная задержка и её способ;
+        #         bytes, bytes_t, rate — счётчик интерфейса, когда снят, сглаженная скорость (байт/с); weight, share — вес в nft и доля в процентах;
         #         key, dead_since, restarted, probed}
         self.st = {}
         self.flush = set()          # мёртвые, чьи записи conntrack ещё не удалены
@@ -176,7 +185,8 @@ class Observer:
 
     def _new(self, n, key):
         self.st[n] = {"alive": None, "fail": 0, "ok": 0, "ms": None, "via": None, "avg": None, "avg_via": None,
-                      "key": key, "dead_since": None, "restarted": None, "probed": False}
+                      "bytes": None, "bytes_t": None, "rate": None, "weight": None, "share": None, "key": key,
+                      "dead_since": None, "restarted": None, "probed": False}
         return self.st[n]
 
     def update(self, n, key, up, ms, via, now):
@@ -219,7 +229,7 @@ class Observer:
 
     def choose(self, ids, mode, now) -> dict:
         """Куда новые соединения: {номер: вес}. Самый быстрый (self.best) считается всегда, в выбор идёт в ping;
-        остальные режимы — все живые с весом 1. Подробности — в описании модуля."""
+        load — доли по нагрузке; random и roundrobin — все живые с весом 1. Подробности — в описании модуля."""
         alive = [n for n in ids if self.st[n]["alive"] is not False]
         timed = {n: self.st[n]["avg"] for n in alive if self.st[n]["alive"] and self.st[n]["avg"] is not None}
         cur = self.best if self.best in timed else None
@@ -235,7 +245,43 @@ class Observer:
                 self._switch(fast, cur, timed, now, mode)
         if mode == "ping" and self.best is not None:
             return {self.best: 1}
+        if mode == "load":
+            return self.weights(alive)
         return dict.fromkeys(alive, 1)
+
+    def traffic(self, n, cnt, now):
+        """Скорость интерфейса по счётчику (приём + передача) с прошлого прохода, сглаженная. cnt None — нет
+        интерфейса: скорость неизвестна. Счётчик уменьшился (интерфейс пересоздан) — отсчёт заново."""
+        s = self.st[n]
+        if cnt is None:
+            s.update(bytes=None, bytes_t=None, rate=None)
+            return
+        if s["bytes"] is not None and cnt >= s["bytes"] and now > s["bytes_t"]:
+            r = (cnt - s["bytes"]) / (now - s["bytes_t"])
+            s["rate"] = round(r if s["rate"] is None else EWMA * r + (1 - EWMA) * s["rate"])
+        s.update(bytes=cnt, bytes_t=now)
+
+    def weights(self, alive) -> dict:
+        """Веса живых (из LOAD_TOTAL, не меньше 1) по нагрузке; доля в процентах — в st[n]['share']."""
+        if not alive:
+            return {}
+        known = {n: 1 / (self.st[n]["rate"] + LOAD_FLOOR) for n in alive if self.st[n]["rate"] is not None}
+        mean = sum(known.values()) / len(known) if known else 1.0
+        p = {n: known.get(n, mean) for n in alive}
+        p = {n: v / sum(p.values()) for n, v in p.items()}
+        cap, fixed = LOAD_CAP / len(alive), set()
+        while True:                                 # лишнее сверх потолка — остальным пропорционально
+            over = {n for n in p if n not in fixed and p[n] > cap + 1e-9}
+            if not over:
+                break
+            fixed |= over
+            rest = [n for n in p if n not in fixed]
+            free, tot = 1 - cap * len(fixed), sum(p[n] for n in rest)
+            p = {n: cap if n in fixed else p[n] * free / tot for n in p}
+        w = {n: max(1, round(LOAD_TOTAL * v)) for n, v in p.items()}
+        for n in alive:
+            self.st[n].update(weight=w[n], share=round(100 * w[n] / sum(w.values())))
+        return w
 
     def _switch(self, n, old, timed, now, mode):
         if mode == "ping":                          # в других режимах самый быстрый не применяется — не шуметь
@@ -247,7 +293,9 @@ class Observer:
 
     def save(self, mode):
         data = {"updated": time.time(), "pass_s": round(self.pass_s, 1), "mode": mode,
-                "outbounds": {str(n): {**{k: s[k] for k in ("alive", "ms", "via", "avg", "avg_via", "key")},
+                "outbounds": {str(n): {**{k: s[k] for k in ("alive", "ms", "via", "avg", "avg_via", "rate", "key")},
+                                       **{k: s[k] if mode == "load" and s["alive"] is not False else None
+                                          for k in ("weight", "share")},
                                        "selected": n == self.best} for n, s in self.st.items()}}
         os.makedirs(os.path.dirname(obstate.path(self.ctx)), mode=0o700, exist_ok=True)
         atomic_write(obstate.path(self.ctx), json.dumps(data))
@@ -291,6 +339,8 @@ class Observer:
         res = list(pool.map(lambda n: probe(n, tg) if n in up else (None, None), ids))
         for n, (ms, via) in zip(ids, res, strict=True):
             self.update(n, "|".join(rows[n]), n in up, ms, via, now)
+            v = live.get(f"ob{n}")
+            self.traffic(n, v["rx"] + v["tx"] if v else None, now)
         mode = obstate.mode(self.ctx)
         pick = self.choose(ids, mode, now)
         self.pass_s = time.monotonic() - t0
