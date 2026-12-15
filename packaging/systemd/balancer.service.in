@@ -9,6 +9,11 @@ Type=simple
 ExecStart=@ROOT@/bin/@PKG@ _balancer
 Restart=always
 RestartSec=3
+# состояние наблюдателя (/run/@PKG@/balancer.json): снимается с остановкой службы (cascade off, удаление пакета),
+# переживает перезапуск (обновление пакета, падение)
+RuntimeDirectory=@PKG@
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
 
 [Install]
 WantedBy=multi-user.target
