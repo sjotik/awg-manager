@@ -60,14 +60,25 @@ def _ids(ctx) -> list:
 
 
 # ---------- nftables ----------
-def selection(ctx, alive, dead=(), gen="random") -> str:
+def selection(ctx, pick: dict, dead=(), gen="random") -> str:
     """Выбор для новых соединений и мёртвые outbound'ы — одной транзакцией nft (её применяет и наблюдатель).
-    gen: random — случайно между живыми, inc — по кругу; нет живых — цепочка пуста, новые соединения блокируются."""
+    pick — {номер: вес} куда новые соединения (живые, но не выбранные сюда не входят и свои соединения сохраняют);
+    равные веса — numgen gen (random — случайно, inc — по кругу), разные — случайно пропорционально весам;
+    пусто — цепочка пуста, новые соединения блокируются."""
     T = nft_table(ctx)
     lines = [f"flush chain ip {T} pick", f"flush set ip {T} dead"]
-    if alive:
-        m = ", ".join(f"{i} : {mark(n):#x}" for i, n in enumerate(alive))
-        lines.append(f"add rule ip {T} pick ct mark set numgen {gen} mod {len(alive)} map {{ {m} }}")
+    pick = {int(n): int(w) for n, w in pick.items() if int(w) > 0}
+    if len(pick) == 1:
+        lines.append(f"add rule ip {T} pick ct mark set {mark(next(iter(pick))):#x}")
+    elif len(set(pick.values())) == 1:
+        m = ", ".join(f"{i} : {mark(n):#x}" for i, n in enumerate(pick))
+        lines.append(f"add rule ip {T} pick ct mark set numgen {gen} mod {len(pick)} map {{ {m} }}")
+    elif pick:
+        parts, acc = [], 0
+        for n, w in pick.items():
+            parts.append(f"{acc}-{acc + w - 1} : {mark(n):#x}" if w > 1 else f"{acc} : {mark(n):#x}")
+            acc += w
+        lines.append(f"add rule ip {T} pick ct mark set numgen random mod {acc} map {{ {', '.join(parts)} }}")
     if dead:
         lines.append(f"add element ip {T} dead {{ {', '.join(f'{mark(n):#x}' for n in dead)} }}")
     return "\n".join(lines) + "\n"
@@ -275,7 +286,12 @@ def state(ctx) -> dict:
     obs = obstate.read(ctx) if on else {}
     return {"enabled": on, "rules_ok": rules_ok, "outbounds_total": len(ids), "outbounds_up": len(_up(ctx, ids)),
             "balancer": obstate.mode(ctx), "observer": on and system.unit_active(obstate.unit(ctx)),
-            "outbounds_alive": sum(1 for n in ids if obs.get(n, {}).get("alive")) if obs else None}
+            "outbounds_alive": sum(1 for n in ids if obs.get(n, {}).get("alive")) if obs else None,
+            "selected": _name(ctx, obstate.selected(ctx, ids, obs)) if obs else None}
+
+
+def _name(ctx, n):
+    return None if n is None else next((r["name"] for r in outbound.rows(ctx) if r["id"] == str(n)), f"ob{n}")
 
 
 def text(st, prog) -> str:
@@ -285,6 +301,8 @@ def text(st, prog) -> str:
     s += ", " + (t("cascade_alive_v", st["outbounds_alive"]) if st["outbounds_alive"] is not None
                  else t("cascade_probing") if st["observer"] else t("cascade_no_observer"))
     s += ", " + t("cascade_mode_v", t("bal_mode_" + st["balancer"]))
+    if st["selected"]:
+        s += ", " + t("cascade_selected_v", st["selected"])
     return s if st["rules_ok"] else s + " — " + t("cascade_no_rules", prog)
 
 

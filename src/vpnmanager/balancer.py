@@ -7,6 +7,10 @@
 
 Жив → мёртв после FAIL_N проваленных проб подряд, мёртв → жив после OK_N удачных: выход после перезапуска
 не дёргает выбор. Новый (ещё не проверенный) outbound решается первой пробой; пропал интерфейс — мёртв сразу.
+Режим ping: новые соединения — через самый быстрый по сглаженной задержке (EWMA по удачным замерам одного
+способа). На другой — только если тот заметно быстрее (SWITCH_MS и SWITCH_PCT), проходит пробы без провалов
+и выбранный продержался HOLD; выбранный умер — сразу самый быстрый из живых. Самый быстрый считается во всех
+режимах, применяется только в ping: после переключения на ping выбор сразу готов.
 Каждый проход: состояние в файл, затем выбор и набор dead одной транзакцией nft (TCP мёртвых рвётся сбросом),
 записи UDP/ICMP мёртвых удаляются из conntrack — потоки уходят на живые; правила каскада проверяются и
 возвращаются (nft flush, systemd-networkd снимает чужие ip rule). Запись в nft — под общей блокировкой без
@@ -35,6 +39,10 @@ OK_N = 3                        # удачных подряд — снова ж�
 ICMP_TIMEOUT = 1.0
 TCP_TIMEOUT = 2.0
 TCP_PORT = 443
+EWMA = 0.3                      # вес нового замера в сглаженной задержке
+SWITCH_MS = 20                  # режим ping: другой outbound быстрее выбранного хотя бы на столько мс
+SWITCH_PCT = 0.3                # ... и на такую долю задержки выбранного
+HOLD = 30                       # ... и выбранный продержался хотя бы столько секунд (если жив)
 RESTART_AFTER = 60
 RESTART_EVERY = 300
 SO_MARK = 36                    # socket.SO_MARK есть не во всех сборках Python
@@ -145,23 +153,30 @@ def probe(n: int, tgts) -> tuple:
 class Observer:
     def __init__(self, ctx):
         self.ctx = ctx
-        self.st = {}                # номер: {alive, fail, ok, ms, via, key, dead_since, restarted}
+        # номер: {alive, fail, ok, ms, via — последняя проба; avg, avg_via — сглаженная задержка и её способ;
+        #         key, dead_since, restarted, probed}
+        self.st = {}
         self.flush = set()          # мёртвые, чьи записи conntrack ещё не удалены
         self.last_err = None
         self.pass_s = 0.0
+        self.best, self.best_since = None, 0.0     # самый быстрый (применяется в режиме ping)
         for n, v in obstate.read(ctx, fresh=False).items():   # после перезапуска службы — прежнее жив/мёртв
             if isinstance(v.get("alive"), bool):
                 self._new(n, v.get("key"))["alive"] = v["alive"]
                 if not v["alive"]:
                     self.st[n]["dead_since"] = time.monotonic()
                     self.flush.add(n)
+                elif v.get("selected"):
+                    self.best, self.best_since = n, time.monotonic()
+                if isinstance(v.get("avg"), (int, float)) and v["alive"] and v.get("avg_via") in ("icmp", "tcp"):
+                    self.st[n].update(avg=v["avg"], avg_via=v["avg_via"])
 
     def log(self, key, *args):
         print(t(key, *args), flush=True)
 
     def _new(self, n, key):
-        self.st[n] = {"alive": None, "fail": 0, "ok": 0, "ms": None, "via": None, "key": key,
-                      "dead_since": None, "restarted": None, "probed": False}
+        self.st[n] = {"alive": None, "fail": 0, "ok": 0, "ms": None, "via": None, "avg": None, "avg_via": None,
+                      "key": key, "dead_since": None, "restarted": None, "probed": False}
         return self.st[n]
 
     def update(self, n, key, up, ms, via, now):
@@ -180,13 +195,18 @@ class Observer:
             if ms is None:
                 s.update(fail=s["fail"] + 1, ok=0, ms=None, via=None)
             else:
-                s.update(ok=s["ok"] + 1, fail=0, ms=round(ms, 1), via=via)
+                # сглаженная задержка; ICMP и TCP-соединение не смешиваются — сменился способ, считать заново
+                # (провал пробы среднее не трогает)
+                avg = ms if s["avg"] is None or s["avg_via"] != via else EWMA * ms + (1 - EWMA) * s["avg"]
+                s.update(ok=s["ok"] + 1, fail=0, ms=round(ms, 1), via=via, avg=round(avg, 1), avg_via=via)
             if was is None:
                 s["alive"] = ms is not None
             elif was and s["fail"] >= FAIL_N:
                 s["alive"] = False
             elif not was and s["ok"] >= OK_N:
                 s["alive"] = True
+        if not s["alive"]:
+            s.update(avg=None, avg_via=None)        # вернётся — задержка заново
         if s["alive"] is False and was is not False:
             s["dead_since"] = now
             self.flush.add(n)
@@ -197,13 +217,42 @@ class Observer:
             self.flush.discard(n)
             self.log("bal_alive", f"ob{n}")
 
-    def save(self):
-        data = {"updated": time.time(), "pass_s": round(self.pass_s, 1), "mode": obstate.mode(self.ctx),
-                "outbounds": {str(n): {k: s[k] for k in ("alive", "ms", "via", "key")} for n, s in self.st.items()}}
+    def choose(self, ids, mode, now) -> dict:
+        """Куда новые соединения: {номер: вес}. Самый быстрый (self.best) считается всегда, в выбор идёт в ping;
+        остальные режимы — все живые с весом 1. Подробности — в описании модуля."""
+        alive = [n for n in ids if self.st[n]["alive"] is not False]
+        timed = {n: self.st[n]["avg"] for n in alive if self.st[n]["alive"] and self.st[n]["avg"] is not None}
+        cur = self.best if self.best in timed else None
+        if not timed:
+            self.best = None                        # ещё не измерено — пока случайно
+        elif cur is None:
+            self._switch(min(timed, key=timed.get), None, timed, now, mode)
+        else:
+            ready = {n: v for n, v in timed.items() if n == cur or self.st[n]["fail"] == 0}
+            fast = min(ready, key=ready.get)
+            if fast != cur and now - self.best_since >= HOLD and \
+                    timed[cur] - timed[fast] >= max(SWITCH_MS, SWITCH_PCT * timed[cur]):
+                self._switch(fast, cur, timed, now, mode)
+        if mode == "ping" and self.best is not None:
+            return {self.best: 1}
+        return dict.fromkeys(alive, 1)
+
+    def _switch(self, n, old, timed, now, mode):
+        if mode == "ping":                          # в других режимах самый быстрый не применяется — не шуметь
+            if old is None:
+                self.log("bal_selected", f"ob{n}", round(timed[n]))
+            else:
+                self.log("bal_switched", f"ob{n}", round(timed[n]), f"ob{old}", round(timed[old]))
+        self.best, self.best_since = n, now
+
+    def save(self, mode):
+        data = {"updated": time.time(), "pass_s": round(self.pass_s, 1), "mode": mode,
+                "outbounds": {str(n): {**{k: s[k] for k in ("alive", "ms", "via", "avg", "avg_via", "key")},
+                                       "selected": n == self.best} for n, s in self.st.items()}}
         os.makedirs(os.path.dirname(obstate.path(self.ctx)), mode=0o700, exist_ok=True)
         atomic_write(obstate.path(self.ctx), json.dumps(data))
 
-    def write_rules(self, ids):
+    def write_rules(self, ids, pick, mode):
         """Под блокировкой без ожидания: правила на месте, выбор и dead — каждый проход (команда могла
         переписать таблицу), затем conntrack мёртвых."""
         with open(self.ctx.lock_path, "w") as lk:
@@ -213,9 +262,8 @@ class Observer:
                 return                              # идёт команда: она сама поставит выбор по файлу состояния
             if cascade.heal(self.ctx, ids):
                 self.log("bal_healed")
-            alive = [n for n in ids if self.st[n]["alive"] is not False]
             dead = [n for n in ids if self.st[n]["alive"] is False]
-            run(["nft", "-f", "-"], input=cascade.selection(self.ctx, alive, dead, obstate.gen(self.ctx)))
+            run(["nft", "-f", "-"], input=cascade.selection(self.ctx, pick, dead, obstate.gen(mode)))
             for n in sorted(self.flush & set(dead)):   # TCP рвёт reject по набору dead
                 for proto in ("udp", "icmp"):
                     run(["conntrack", "-D", "-p", proto, "--mark", f"{cascade.mark(n)}/{cascade.MASK}"], check=False)
@@ -243,9 +291,11 @@ class Observer:
         res = list(pool.map(lambda n: probe(n, tg) if n in up else (None, None), ids))
         for n, (ms, via) in zip(ids, res, strict=True):
             self.update(n, "|".join(rows[n]), n in up, ms, via, now)
+        mode = obstate.mode(self.ctx)
+        pick = self.choose(ids, mode, now)
         self.pass_s = time.monotonic() - t0
-        self.save()                                 # до nft: команда, пересобирающая таблицу, возьмёт свежий выбор
-        self.write_rules(ids)
+        self.save(mode)                             # до nft: команда, пересобирающая таблицу, возьмёт свежий выбор
+        self.write_rules(ids, pick, mode)
         self.restart_dead(now)
 
     def loop(self):

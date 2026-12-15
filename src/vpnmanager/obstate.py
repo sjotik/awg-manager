@@ -23,14 +23,14 @@ def mode(ctx) -> str:
     return m if m in MODES else "ping"
 
 
-def gen(ctx) -> str:
-    """Генератор numgen для выбора: по кругу — inc, иначе random (ping до следующего этапа — тоже random)."""
-    return "inc" if mode(ctx) == "roundrobin" else "random"
+def gen(m: str) -> str:
+    """Генератор numgen для выбора в режиме m: по кругу — inc, иначе random (ping, пока самый быстрый не известен)."""
+    return "inc" if m == "roundrobin" else "random"
 
 
 def read(ctx, fresh=True) -> dict:
-    """{номер outbound'а: {'alive', 'ms', 'via'}}. fresh — только если наблюдатель писал недавно
-    (с учётом длительности его прохода); иначе пусто."""
+    """{номер outbound'а: {'alive', 'ms', 'via', 'avg', 'avg_via', 'key', 'selected'}}. fresh — только если
+    наблюдатель писал недавно (с учётом длительности его прохода); иначе пусто."""
     try:
         with open(path(ctx)) as f:
             data = json.load(f)
@@ -43,9 +43,18 @@ def read(ctx, fresh=True) -> dict:
         return {}
 
 
+def selected(ctx, ids, st=None):
+    """Выбранный самый быстрый — только в режиме ping и пока он жив, иначе None."""
+    st = read(ctx) if st is None else st
+    if mode(ctx) != "ping":
+        return None
+    return next((n for n in ids if st.get(n, {}).get("selected") and st[n].get("alive") is not False), None)
+
+
 def choice(ctx, ids) -> tuple:
-    """(живые, мёртвые, numgen) для таблицы каскада по состоянию наблюдателя; непроверенные — живые
-    (решит первая проба)."""
+    """({куда новые соединения: вес}, мёртвые, numgen) для таблицы каскада по состоянию наблюдателя;
+    непроверенные — живые (решит первая проба). Режим ping — самый быстрый, если наблюдатель его выбрал."""
     st = read(ctx)
-    alive = [n for n in ids if st.get(n, {}).get("alive") is not False]
-    return alive, [n for n in ids if n not in alive], gen(ctx)
+    live = [n for n in ids if st.get(n, {}).get("alive") is not False]
+    best = selected(ctx, ids, st)
+    return ({best: 1} if best is not None else dict.fromkeys(live, 1)), [n for n in ids if n not in live], gen(mode(ctx))
