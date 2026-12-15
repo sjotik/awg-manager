@@ -48,7 +48,8 @@ Environment=WG_SUDO=1"
     chmod 755 "$opt/bin/$pkg"
     ln -s "/opt/$pkg/bin/$pkg" "$stage/usr/bin/$pkg"
 
-    subst packaging/systemd/manager@.service.in | ENV_LINES="$env" python3 -c '
+    unit() {   # шаблон юнита: строка @ENV@ заменяется строками окружения (у wg их нет)
+        subst "packaging/systemd/$1.service.in" | ENV_LINES="$env" python3 -c '
 import os, sys
 env = os.environ["ENV_LINES"]
 for line in sys.stdin:
@@ -56,7 +57,9 @@ for line in sys.stdin:
         if env:
             print(env)
         continue
-    sys.stdout.write(line)' > "$stage/lib/systemd/system/$pkg@.service"
+    sys.stdout.write(line)' > "$stage/lib/systemd/system/$2.service"
+    }
+    unit manager@ "$pkg@"
     subst packaging/systemd/collect.service.in > "$stage/lib/systemd/system/$pkg-collect.service"
     subst packaging/systemd/collect.timer.in > "$stage/lib/systemd/system/$pkg-collect.timer"
 
@@ -67,6 +70,7 @@ for line in sys.stdin:
         # исходники модуля ядра: собираются на сервере через DKMS (awg-manager engine kernel)
         mkdir -p "$opt/kmod" && cp -R build/out/kmod-src/. "$opt/kmod/"
         find "$opt/kmod" -type d -exec chmod 755 {} + && find "$opt/kmod" -type f -exec chmod 644 {} +
+        unit outbound@ "$pkg-outbound@"    # туннели каскада к выходным серверам
     fi
 
     subst packaging/debian/control.in > "$stage/DEBIAN/control"

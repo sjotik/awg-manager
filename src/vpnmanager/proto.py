@@ -15,6 +15,7 @@ class Proto:
     legacy_dir: str      # где лежат конфиги штатной установки (для import)
     legacy_unit: str     # штатная служба, шаблон с {}
     nft_prefix: str      # префикс таблиц nftables
+    cascade: bool = False  # каскад: outbound'ы к выходным серверам
 
     @property
     def root(self) -> str:
@@ -62,6 +63,7 @@ AWG = Proto(
     name="awg", package="awg-manager", title="AmneziaWG", iface="awg0",
     obfuscation=True, bundled_bins=True,
     legacy_dir="/etc/amnezia/amneziawg", legacy_unit="awg-quick@{}", nft_prefix="awgm",
+    cascade=True,
 )
 
 PROTOS = {"wg": WG, "awg": AWG}

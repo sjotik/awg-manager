@@ -6,7 +6,7 @@ kernel = «наш модуль собран через DKMS», а при userspa
 
 import os
 
-from . import kmod, system, ui
+from . import kmod, outbound, system, ui
 from .i18n import t
 from .util import Fail
 
@@ -71,6 +71,7 @@ def engine_cmd(ctx, target):
             raise Fail("engine_build_failed")
     else:
         setup.drop_engine(ctx)
+    outbound.stop_all(ctx)                      # туннели outbound'ов тоже держат модуль ядра
     system.systemctl("stop", ctx.unit, check=False)
     removed = False
     if target != "kernel":
@@ -78,6 +79,7 @@ def engine_cmd(ctx, target):
     s["engine"] = target
     ctx.save_server(s)
     system.systemctl("start", ctx.unit, check=False)
+    outbound.start_all(ctx)
     now = running(ctx)
     if ui.json_mode():
         ui.emit_json({"ok": now == target, "engine": target, "running": now or None})

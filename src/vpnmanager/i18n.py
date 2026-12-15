@@ -151,7 +151,7 @@ RU = {
   collect                снимок трафика [--force]
   rename СТАРОЕ НОВОЕ    переименовать клиента
   reissue ИМЯ            новые ключи клиенту (старый конфиг перестаёт работать)
-  status                 состояние службы, правил, сбора трафика{engine_cmd}
+  status                 состояние службы, правил, сбора трафика{engine_cmd}{outbound}
   config list|get КЛЮЧ|set КЛЮЧ ЗНАЧЕНИЕ   настройки
   backup [ФАЙЛ]          резервная копия
   restore ФАЙЛ           восстановление из копии
@@ -160,6 +160,36 @@ RU = {
 
 Ключи: --json  --lang ru|en  -y/--yes  -h/--help  --version
 Коды возврата: 0 успех, 1 ошибка, 2 неверные аргументы, 3 сервер не настроен""",
+    "help_outbound": """
+  outbound [list]        outbound'ы каскада: исходящие туннели к выходным серверам
+  outbound add ИМЯ --conf ФАЙЛ   добавить outbound по клиентскому конфигу wg/awg выходного сервера
+  outbound remove ИМЯ    удалить outbound""",
+    "ob_added": "Outbound {} добавлен: {}, {}, интерфейс {}.",
+    "ob_removed": "Outbound {} удалён.",
+    "ob_exists": "outbound {} уже есть",
+    "ob_not_found": "outbound {} не найден",
+    "ob_none": "Outbound'ов нет. Добавить: {} outbound add ИМЯ --conf ФАЙЛ",
+    "ob_too_many": "outbound'ов уже {}: больше нельзя",
+    "ob_bad_conf": "неверный конфиг outbound'а: {}",
+    "ob_bad_value": "неверный конфиг outbound'а: {} = {}",
+    "ob_need_sections": "нужны ровно одна секция [Interface] и одна [Peer]",
+    "ob_no_key": "нет {}",
+    "ob_no_ipv4": "в Address нет IPv4-адреса",
+    "ob_dropped": "из конфига не взяты: {} (каскад сам задаёт маршруты, команды из конфига не выполняются)",
+    "ob_q_remove": "Удалить outbound {}?",
+    "ob_line": "строка {}",
+    "ob_addr_conflict": "адрес туннеля {} занят: {}",
+    "ob_addr_clients": "подсеть клиентов сервера",
+    "ob_addr_local": "адрес этого сервера",
+    "ob_conf_unreadable": "файл {} не читается: {}",
+    "ob_not_regular": "это не обычный файл",
+    "ob_too_big": "больше {} КБ",
+    "ob_start_failed": "outbound {} добавлен, но туннель не запустился, смотрите: journalctl -u {} -n 50",
+    "ob_still_up": "интерфейс {} не остановился, снимите его вручную: ip link del {}",
+    "ob_kind_awg": "AmneziaWG",
+    "ob_kind_wg": "WireGuard",
+    "ob_down": "не запущен",
+    "ob_header": ["ИМЯ", "ИНТЕРФЕЙС", "ПРОТОКОЛ", "СЕРВЕР", "ПОДКЛЮЧЕНИЕ", "ПРИНЯТО", "ОТПРАВЛЕНО", "ДОБАВЛЕН"],
     "help_engine": "\n                         [--engine kernel|userspace|build]",
     "config_header": ["КЛЮЧ", "ЗНАЧЕНИЕ", "ОПИСАНИЕ"],
     "cfg_lang": "язык: ru или en",
@@ -386,7 +416,7 @@ Without a command: interactive menu.
   collect                take a traffic snapshot [--force]
   rename OLD NEW         rename a client
   reissue NAME           new keys for a client (the old config stops working)
-  status                 service, rules and traffic collection state{engine_cmd}
+  status                 service, rules and traffic collection state{engine_cmd}{outbound}
   config list|get KEY|set KEY VALUE   settings
   backup [FILE]          create a backup
   restore FILE           restore from a backup
@@ -395,6 +425,36 @@ Without a command: interactive menu.
 
 Options: --json  --lang ru|en  -y/--yes  -h/--help  --version
 Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
+    "help_outbound": """
+  outbound [list]        cascade outbounds: outgoing tunnels to exit servers
+  outbound add NAME --conf FILE   add an outbound from the exit server's wg/awg client config
+  outbound remove NAME   remove an outbound""",
+    "ob_added": "Outbound {} added: {}, {}, interface {}.",
+    "ob_removed": "Outbound {} removed.",
+    "ob_exists": "outbound {} already exists",
+    "ob_not_found": "outbound {} not found",
+    "ob_none": "No outbounds. Add one: {} outbound add NAME --conf FILE",
+    "ob_too_many": "there are already {} outbounds: no more allowed",
+    "ob_bad_conf": "invalid outbound config: {}",
+    "ob_bad_value": "invalid outbound config: {} = {}",
+    "ob_need_sections": "exactly one [Interface] and one [Peer] section are required",
+    "ob_no_key": "missing {}",
+    "ob_no_ipv4": "Address has no IPv4 address",
+    "ob_dropped": "not taken from the config: {} (the cascade sets routes itself, commands from the config are never run)",
+    "ob_q_remove": "Remove outbound {}?",
+    "ob_line": "line {}",
+    "ob_addr_conflict": "tunnel address {} is taken: {}",
+    "ob_addr_clients": "the server's client subnet",
+    "ob_addr_local": "an address of this server",
+    "ob_conf_unreadable": "cannot read file {}: {}",
+    "ob_not_regular": "not a regular file",
+    "ob_too_big": "larger than {} KB",
+    "ob_start_failed": "outbound {} added, but the tunnel did not start, see: journalctl -u {} -n 50",
+    "ob_still_up": "interface {} did not stop, remove it manually: ip link del {}",
+    "ob_kind_awg": "AmneziaWG",
+    "ob_kind_wg": "WireGuard",
+    "ob_down": "not running",
+    "ob_header": ["NAME", "INTERFACE", "PROTOCOL", "SERVER", "HANDSHAKE", "RECEIVED", "SENT", "ADDED"],
     "help_engine": "\n                         [--engine kernel|userspace|build]",
     "config_header": ["KEY", "VALUE", "DESCRIPTION"],
     "cfg_lang": "language: ru or en",

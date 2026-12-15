@@ -97,10 +97,10 @@ class Ctx:
 
     # ---------- клиенты ----------
     def clients(self) -> list:
-        return _read_csv(self.clients_csv, CLIENT_FIELDS)
+        return read_csv(self.clients_csv, CLIENT_FIELDS)
 
     def save_clients(self, rows):
-        _write_csv(self.clients_csv, CLIENT_FIELDS, rows)
+        write_csv(self.clients_csv, CLIENT_FIELDS, rows)
 
     def find(self, name):
         for c in self.clients():
@@ -109,25 +109,25 @@ class Ctx:
         return None
 
     def removed(self) -> list:
-        return _read_csv(self.removed_csv, REMOVED_FIELDS)
+        return read_csv(self.removed_csv, REMOVED_FIELDS)
 
     def mark_removed(self, c):
         rows = self.removed()
         rows.append({"name": c["name"], "publickey": c["publickey"], "ips": c["ips"],
                      "created": c["created"], "removed": date.today().isoformat()})
-        _write_csv(self.removed_csv, REMOVED_FIELDS, rows)
+        write_csv(self.removed_csv, REMOVED_FIELDS, rows)
 
     def key_history(self) -> list:
-        return _read_csv(self.history_csv, HISTORY_FIELDS)
+        return read_csv(self.history_csv, HISTORY_FIELDS)
 
     def save_key_history(self, rows):
-        _write_csv(self.history_csv, HISTORY_FIELDS, rows)
+        write_csv(self.history_csv, HISTORY_FIELDS, rows)
 
     def client_conf_path(self, name):
         return os.path.join(self.clients_dir, name + ".conf")
 
 
-def _read_csv(path, fields):
+def read_csv(path, fields):
     """CSV с заголовком. Без заголовка (ручная правка) — строки всё равно читаются по позициям; \\r срезается."""
     try:
         with open(path, newline="") as f:
@@ -144,7 +144,7 @@ def _read_csv(path, fields):
     return rows
 
 
-def _write_csv(path, fields, rows):
+def write_csv(path, fields, rows):
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=fields, lineterminator="\n", extrasaction="ignore")
     w.writeheader()

@@ -1,0 +1,16 @@
+[Unit]
+Description=@TITLE@ cascade outbound %i (@PKG@)
+Documentation=@HOMEPAGE@
+After=network-online.target nss-lookup.target
+Wants=network-online.target
+ConditionPathExists=@ROOT@/etc/outbounds/%i.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+@ENV@
+ExecStart=@QUICK@ up @ROOT@/etc/outbounds/%i.conf
+ExecStop=@QUICK@ down @ROOT@/etc/outbounds/%i.conf
+
+[Install]
+WantedBy=multi-user.target

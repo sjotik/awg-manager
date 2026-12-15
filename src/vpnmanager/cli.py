@@ -5,7 +5,8 @@ import os
 import subprocess
 import sys
 
-from . import JSON_SCHEMA, __version__, clients, engine, firewall, i18n, importer, kmod, manage, setup as setup_mod, system, traffic, ui
+from . import (JSON_SCHEMA, __version__, clients, engine, firewall, i18n, importer, kmod, manage, outbound,
+               setup as setup_mod, system, traffic, ui)
 from .i18n import t
 from .proto import PROTOS
 from .store import Ctx
@@ -43,6 +44,12 @@ def build_parser(proto):
     if proto.bundled_bins:
         en = sub.add_parser("engine", parents=[common], add_help=False)
         en.add_argument("target", nargs="?")
+
+    if proto.cascade:
+        ob = sub.add_parser("outbound", parents=[common], add_help=False)
+        ob.add_argument("action", nargs="?", choices=["add", "remove", "list"], default="list")
+        ob.add_argument("name", nargs="?")
+        ob.add_argument("--conf")
 
     a = sub.add_parser("add", parents=[common], add_help=False)
     a.add_argument("name", nargs="?")
@@ -110,7 +117,8 @@ def resolve_lang(ctx, a):
 def help_text(ctx):
     awg = ctx.proto.bundled_bins
     return (t("help").replace("{prog}", ctx.prog).replace("{engine}", t("help_engine") if awg else "")
-            .replace("{engine_cmd}", t("help_engine_cmd") if awg else ""))
+            .replace("{engine_cmd}", t("help_engine_cmd") if awg else "")
+            .replace("{outbound}", t("help_outbound") if ctx.proto.cascade else ""))
 
 
 # ---------- служба ----------
@@ -141,6 +149,7 @@ def pkg_postinst(ctx):
     system.systemctl("start", ctx.proto.collect_timer, check=False)
     if system.manages_firewall(s):
         firewall.add(ctx, s["port"], s["wan_iface"], quiet=True)
+    outbound.start_all(ctx)
     print(t("postinst_found", ctx.root, ctx.unit))
     return EXIT_OK
 
@@ -172,6 +181,7 @@ def pkg_prerm(ctx):
     """Удаление пакета (не обновление): остановить службу и таймер, снять правила ufw. Данные остаются."""
     system.systemctl("disable", "--now", ctx.proto.collect_timer, check=False)
     system.systemctl("disable", "--now", ctx.unit, check=False)
+    outbound.stop_all(ctx)
     if ctx.proto.bundled_bins:
         try:
             kmod.remove(ctx, quiet=True)
@@ -332,6 +342,8 @@ def dispatch(ctx, a):
     if cmd == "engine":
         with Lock(ctx.lock_path):
             return engine.engine_cmd(ctx, a.target)
+    if cmd == "outbound":
+        return outbound_cmd(ctx, a)
     if cmd == "add":
         with Lock(ctx.lock_path):
             try:
@@ -427,6 +439,28 @@ def dispatch(ctx, a):
         system.apply_conf(ctx)
         return EXIT_OK
     raise Fail("unknown_cmd", cmd, code=EXIT_USAGE)
+
+
+def outbound_cmd(ctx, a):
+    if a.conf and a.action != "add" or a.name and a.action == "list":
+        raise Fail("bad_args", "outbound [list] | add NAME --conf FILE | remove NAME", code=EXIT_USAGE)
+    if a.action == "list":
+        outbound.list_(ctx)
+        return EXIT_OK
+    if not a.name:
+        raise Fail("bad_args", f"outbound {a.action} NAME" + (" --conf FILE" if a.action == "add" else ""), code=EXIT_USAGE)
+    if a.action == "add":
+        if not a.conf:
+            raise Fail("bad_args", "outbound add NAME --conf FILE", code=EXIT_USAGE)
+        with Lock(ctx.lock_path):
+            outbound.add(ctx, a.name, a.conf)
+        return EXIT_OK
+    if not ui.yes_mode() and ui.interactive() and not ui.ask_yes_no(t("ob_q_remove", a.name), False):
+        ui.say("cancelled")
+        return EXIT_OK
+    with Lock(ctx.lock_path):
+        outbound.remove(ctx, a.name)
+    return EXIT_OK
 
 
 def main(proto_name: str, argv=None) -> int:

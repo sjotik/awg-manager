@@ -8,7 +8,7 @@ import tempfile
 import time
 from datetime import date, datetime, timezone
 
-from . import __version__, conf, engine, firewall, i18n, kmod, netutil, system, traffic, ui
+from . import __version__, conf, engine, firewall, i18n, kmod, netutil, outbound, system, traffic, ui
 from .clients import client_conf_text, public_view, valid_name
 from .i18n import t
 from .setup import backup as setup_backup
@@ -344,6 +344,7 @@ def restore(ctx, path):
         if ctx.configured():
             ui.say("backup_saved", setup_backup(ctx, "restore"))
         system.systemctl("disable", "--now", ctx.unit, check=False)
+        outbound.stop_all(ctx)                  # пока конфиги на месте: после замены etc их не снять
         if old_server and system.manages_firewall(old_server):
             firewall.drop(ctx, old_server.get("port"), old_server.get("wan_iface"))
         ctx.ensure_dirs()
@@ -361,6 +362,7 @@ def restore(ctx, path):
         system.systemctl("enable", ctx.unit, check=False)
         system.systemctl("start", ctx.unit, check=False)
         system.systemctl("enable", "--now", p.collect_timer, check=False)    # после purge таймер выключен
+        outbound.start_all(ctx)
         if system.manages_firewall(s):
             firewall.add(ctx, s["port"], s["wan_iface"])
         if not system.unit_active(ctx.unit):
