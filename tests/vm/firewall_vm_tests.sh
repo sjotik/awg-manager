@@ -28,7 +28,7 @@ vm()   { ./vm.sh ssh "$1"; }
 ./vm.sh down; ./vm.sh up "$IMG" || { echo "ВМ не поднялась"; exit 1; }
 [[ -n "${KEEP:-}" ]] || trap './vm.sh down' EXIT
 vm "cat > /root/$(basename "$DEB")" < "$DEB"
-extra=""; [[ $PROTO == wg ]] && extra="wireguard-tools"
+extra="wireguard-tools"     # wg: движок; awg: выходной сервер каскада в netns
 vm "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq /root/$(basename "$DEB") firewalld curl $extra >/dev/null 2>&1; systemctl enable --now firewalld >/dev/null 2>&1"
 vm 'cat > /root/netns.sh <<EOF
 ip netns add cli 2>/dev/null
@@ -50,6 +50,11 @@ client_up() {
         ip netns exec cli $QUICK up /root/c.conf >/dev/null 2>&1"
 }
 handshake() { vm "ip netns exec cli ping -c 2 -W 3 -q 10.66.66.1 >/dev/null 2>&1; $TOOL show $IFACE latest-handshakes | awk '{s+=\$2} END {exit !(s > 0)}'"; }
+no_far() {      # клиент не достаёт — но сама команда в ВМ выполнилась (иначе отрицание прошло бы ложно)
+    local r; r=$(vm "ip netns exec cli curl -s -m 8 -o /dev/null -w '%{http_code}' http://198.18.0.1/; echo \" rc=\$?\"")
+    [[ $r == *rc=* && $r != 200* ]]
+}
+wait_far() { for _ in $(seq 1 10); do far && return 0; sleep 3; done; return 1; }
 internet() { vm "ip netns exec cli curl -s -m 15 -o /dev/null -w '%{http_code}' http://deb.debian.org/debian/" | grep -qE '^[23]'; }
 
 # ======================================================================
@@ -72,6 +77,39 @@ check "клиент выходит в интернет через VPN" internet
 vm "firewall-cmd --reload >/dev/null; systemctl restart firewalld"
 client_up alice
 check "после перезапуска firewalld всё работает" internet
+
+if [[ $PROTO == awg ]]; then
+# выход каскада — WireGuard в netns exit (10.210.0.2), «интернет» за ним — 198.18.0.1 там же: сервер сам до
+# 198.18.0.1 не достаёт (маршрута нет, ушло бы в WAN), клиент дотягивается только через outbound
+section "Каскад через firewalld"
+vm 'set -e; ip netns add exit; ip link add vex0 type veth peer name vex1; ip link set vex1 netns exit
+    ip addr add 10.210.0.1/24 dev vex0; ip link set vex0 up
+    ip -n exit addr add 10.210.0.2/24 dev vex1; ip -n exit link set vex1 up; ip -n exit link set lo up
+    ip -n exit addr add 198.18.0.1/32 dev lo
+    umask 077; wg genkey > /root/xs; wg genkey > /root/xc
+    ip -n exit link add wgx type wireguard
+    ip netns exec exit wg set wgx private-key /root/xs listen-port 51820 peer "$(wg pubkey < /root/xc)" allowed-ips 10.211.0.2/32
+    ip -n exit addr add 10.211.0.1/24 dev wgx; ip -n exit link set wgx up
+    printf "[Interface]\nPrivateKey = %s\nAddress = 10.211.0.2/32\n\n[Peer]\nPublicKey = %s\nEndpoint = 10.210.0.2:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n" \
+        "$(cat /root/xc)" "$(wg pubkey < /root/xs)" > /root/exit.conf
+    setsid -f ip netns exec exit python3 -m http.server 80 --bind 198.18.0.1 --directory /tmp >/dev/null 2>&1 < /dev/null'
+far() { vm "ip netns exec cli curl -s -m 8 -o /dev/null -w '%{http_code}' http://198.18.0.1/" | grep -q '^200$'; }
+out=$(vm "$PKG outbound add exit1 --conf /root/exit.conf 2>&1"); rc=$?
+eq "$rc" 0 "outbound add"
+vm "$PKG config set probe_targets 198.18.0.1 >/dev/null"
+check "без каскада клиент до «интернета» за выходом не достаёт" no_far
+out=$(vm "$PKG cascade on 2>&1"); rc=$?
+eq "$rc" 0 "cascade on при firewalld"
+check "клиент выходит через outbound" wait_far
+check "наблюдатель: outbound жив" vm "for _ in \$(seq 1 20); do $PKG cascade --json | grep -q '\"outbounds_alive\": 1' && exit 0; sleep 1; done; exit 1"
+vm "firewall-cmd --reload >/dev/null; systemctl restart firewalld"
+check "после перезапуска firewalld каскад работает" wait_far
+check "таблица каскада на месте" vm "nft list table ip awgm-cascade >/dev/null"
+out=$(vm "$PKG cascade off 2>&1"); rc=$?
+eq "$rc" 0 "cascade off"
+check "после cascade off клиент за выход не ходит" no_far
+check "клиент снова выходит в интернет напрямую" internet
+fi
 
 section "Удаление пакета убирает правила"
 vm "DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq $PKG >/dev/null 2>&1"

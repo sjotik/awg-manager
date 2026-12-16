@@ -69,6 +69,12 @@ jobs:
         run: tests/qa_tests.sh ${{ matrix.proto }} ${{ matrix.os }}
       - name: firewall (nftables, iptables)
         run: tests/firewall_tests.sh ${{ matrix.proto }} ${{ matrix.os }}
+      - name: cascade
+        if: matrix.proto == 'awg'
+        timeout-minutes: 25
+        run: |
+          sudo modprobe -a wireguard sch_netem   # выход ob3 стенда — WireGuard в ядре; задержки — tc netem
+          tests/cascade_tests.sh ${{ matrix.os }}
       - name: kernel module (container)
         if: matrix.proto == 'awg'
         run: tests/kmod_tests.sh ${{ matrix.os }}
@@ -100,6 +106,9 @@ jobs:
           tests/vm/image.sh ${{ matrix.image }}
       - name: kernel module in VM
         run: tests/vm/kmod_vm_tests.sh tests/vm/cache/${{ matrix.image }}-genericcloud-amd64.qcow2
+      - name: firewalld and cascade in VM
+        timeout-minutes: 30
+        run: tests/vm/firewall_vm_tests.sh awg tests/vm/cache/${{ matrix.image }}-genericcloud-amd64.qcow2
 
   kmod-host:
     needs: build
