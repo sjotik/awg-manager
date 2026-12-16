@@ -502,9 +502,11 @@ def outbound_cmd(ctx, a):
         ui.say("cancelled")
         return EXIT_OK
     with Lock(ctx.lock_path):
+        n = next((int(r["id"]) for r in outbound.rows(ctx) if r["name"] == a.name), None)
         outbound.remove(ctx, a.name)
         if cascade.enabled(ctx):
             cascade.sync(ctx)
+            cascade.forget(n)
             if not outbound.rows(ctx):
                 ui.warn("cascade_all_removed", ctx.prog)
     return EXIT_OK

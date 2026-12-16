@@ -56,6 +56,22 @@ def iface(row) -> str:
     return f"ob{row['id']}"
 
 
+MTU_MIN, MTU_MAX = 576, 9000
+DEFAULT_MTU = 1360              # путь до выхода бывает уже 1500 (замерено: 1392 внутри туннеля); своё — MTU в конфиге
+
+
+def mtu(ctx, n) -> int:
+    """MTU outbound'а N: строка MTU его конфига (правят и руками — формы те же, что понимает parse), иначе
+    или при негодном значении — DEFAULT_MTU."""
+    try:
+        with open(os.path.join(_dir(ctx), f"ob{n}.conf"), encoding="utf-8", errors="replace") as f:
+            m = re.search(r"^[ \t]*MTU[ \t]*=[ \t]*([0-9]{3,4})[ \t\r]*(?:#.*)?$", f.read(), re.M | re.I)
+    except OSError:
+        m = None
+    v = int(m.group(1)) if m else DEFAULT_MTU
+    return v if MTU_MIN <= v <= MTU_MAX else DEFAULT_MTU
+
+
 def conf_path(ctx, row) -> str:
     return os.path.join(_dir(ctx), iface(row) + ".conf")
 
@@ -103,7 +119,7 @@ def _ranges(i: dict):
                 raise Fail("ob_bad_value", k, i[k])
     if "Jmin" in i and "Jmax" in i and int(i["Jmin"]) > int(i["Jmax"]):
         raise Fail("ob_bad_value", "Jmin/Jmax", f"{i['Jmin']}/{i['Jmax']}")
-    if "MTU" in i and not 576 <= int(i["MTU"]) <= 9000:
+    if "MTU" in i and not MTU_MIN <= int(i["MTU"]) <= MTU_MAX:
         raise Fail("ob_bad_value", "MTU", i["MTU"])
 
 

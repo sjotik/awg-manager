@@ -16,7 +16,7 @@
 скорость неизвестна (интерфейс ещё не поднят, первый замер) — средняя доля. Доля одного — не больше LOAD_CAP
 равных: скорость показывает трафик, а не загруженность, и медленный выход, упёршийся в потолок, иначе
 выглядел бы свободным и забирал почти всё.
-Каждый проход: состояние в файл, затем выбор и набор dead одной транзакцией nft (TCP мёртвых рвётся сбросом),
+Каждый проход: состояние в файл, затем, если изменились, выбор и набор dead одной транзакцией nft (TCP мёртвых рвётся сбросом),
 записи UDP/ICMP мёртвых удаляются из conntrack — потоки уходят на живые; правила каскада проверяются и
 возвращаются (nft flush, systemd-networkd снимает чужие ip rule). Запись в nft — под общей блокировкой без
 ожидания: идёт команда — проход ничего не пишет. Мёртвый дольше RESTART_AFTER — перезапуск его службы
@@ -166,6 +166,7 @@ class Observer:
         #         key, dead_since, restarted, probed}
         self.st = {}
         self.flush = set()          # мёртвые, чьи записи conntrack ещё не удалены
+        self.applied = None         # (текст выбора, таблица после него): то же на месте — не переписывать
         self.last_err = None
         self.pass_s = 0.0
         self.best, self.best_since = None, 0.0     # самый быстрый (применяется в режиме ping)
@@ -301,8 +302,8 @@ class Observer:
         atomic_write(obstate.path(self.ctx), json.dumps(data))
 
     def write_rules(self, ids, pick, mode):
-        """Под блокировкой без ожидания: правила на месте, выбор и dead — каждый проход (команда могла
-        переписать таблицу), затем conntrack мёртвых."""
+        """Под блокировкой без ожидания: правила на месте, выбор и dead — если изменились или таблицу
+        переписала команда (перезапись сбросила бы счётчик roundrobin), затем conntrack мёртвых."""
         with open(self.ctx.lock_path, "w") as lk:
             try:
                 fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -311,7 +312,10 @@ class Observer:
             if cascade.heal(self.ctx, ids):
                 self.log("bal_healed")
             dead = [n for n in ids if self.st[n]["alive"] is False]
-            run(["nft", "-f", "-"], input=cascade.selection(self.ctx, pick, dead, obstate.gen(mode)))
+            text = cascade.selection(self.ctx, pick, dead, obstate.gen(mode))
+            if self.applied != (text, cascade.listing(self.ctx)):
+                run(["nft", "-f", "-"], input=text)
+                self.applied = (text, cascade.listing(self.ctx))
             for n in sorted(self.flush & set(dead)):   # TCP рвёт reject по набору dead
                 for proto in ("udp", "icmp"):
                     run(["conntrack", "-D", "-p", proto, "--mark", f"{cascade.mark(n)}/{cascade.MASK}"], check=False)

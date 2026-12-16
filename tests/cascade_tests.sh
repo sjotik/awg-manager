@@ -18,6 +18,7 @@ ROOT=/opt/$PKG
 SRV_IP=172.30.0.10      # адрес сервера для клиентов
 SRV_OUT=172.31.0.10     # адрес сервера, который видит «интернет» (прямой выход)
 NET_IP=172.31.0.20
+SILENT=198.51.100.9                             # отвечать некому: соединение остаётся new
 OB_IP=(- 172.31.0.41 172.31.0.42 172.31.0.43)
 OB_IF=(- awg0 awg0 wg0) # интерфейс сервера на выходе
 # shellcheck source=common.sh
@@ -113,6 +114,31 @@ with open("/tmp/udp", "a", buffering=1) as f:
 PY
     docker exec -d vpnm-client1 python3 /tmp/udpflow.py
 }
+# два пакета разом с одного порта (как запросы A и AAAA у DNS), 20 раз с новых портов: сколько раз ответ пришёл на оба
+udp_pairs() {
+    cli 1 "python3 -c '
+import socket
+ok = 0
+for _ in range(20):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(1); s.bind((\"0.0.0.0\", 0))
+    s.sendto(b\"a\", (\"172.31.0.20\", 9000)); s.sendto(b\"b\", (\"172.31.0.20\", 9000))
+    try:
+        s.recv(64); s.recv(64); ok += 1
+    except OSError:
+        pass
+    s.close()
+print(ok)'"
+}
+# соединение клиента 1 без ответа (команда $2, протокол $1): номера всех выходов, через которые оно шло за ~8 с
+silent_exits() {
+    srv "conntrack -D -d $SILENT >/dev/null 2>&1; true"
+    docker exec -d vpnm-client1 bash -c "$2"
+    srv "for _ in \$(seq 1 80); do conntrack -L -p $1 -d $SILENT 2>/dev/null | grep -o 'mark=[0-9]*'; sleep 0.1; done | sort -u | cut -d= -f2" \
+        | while read -r m; do echo $(( m >> 24 )); done | xargs
+}
+one_exit() { [[ $(silent_exits "$1" "$2") =~ ^[123]$ ]]; }
+mtus() { srv 'cat /sys/class/net/ob1/mtu /sys/class/net/ob2/mtu /sys/class/net/ob3/mtu' | xargs; }
+mtus_default() { [[ $(mtus) == "1360 1360 1360" ]]; }
 udp_last() { local a; a=$(cli 1 "grep -v '^-' /tmp/udp | tail -1"); for n in 1 2 3; do [[ $a == "${OB_IP[$n]}" ]] && echo "$n"; done; }
 udp_moved_from() { local n; n=$(udp_last); [[ -n $n && $n != "$1" ]] && [[ $(cli 1 "tail -3 /tmp/udp" | grep -c "^${OB_IP[$n]}\$") == 3 ]]; }
 
@@ -160,6 +186,8 @@ s=$(spread 1 24)
 echo "       random: $s"
 eq "$(cnt "$s" direct)$(cnt "$s" none)" 00 "каскад: ни одного запроса напрямую и без ответа"
 check "random: задействованы все три выхода" bash -c "(( $(cnt "$s" ob1) > 0 && $(cnt "$s" ob2) > 0 && $(cnt "$s" ob3) > 0 ))"
+eq "$(udp_pairs)" 20 "random: два UDP-пакета разом с одного порта — оба с ответом (DNS A+AAAA)"
+check "random: пинг без ответа не меняет выход" one_exit icmp "ping -c 25 -i 0.3 $SILENT"
 s=$(spread 2 6)
 check "второй клиент тоже через outbound'ы" bash -c "(( $(cnt "$s" direct) == 0 && $(cnt "$s" none) == 0 ))"
 check "связь клиент-клиент внутри VPN" cli 1 "ping -c 2 -W 2 10.66.66.3 >/dev/null"
@@ -170,6 +198,11 @@ M balancer roundrobin >/dev/null
 s=$(spread 1 30)
 echo "       roundrobin: $s"
 check "roundrobin: поровну (по 10 ± 2)" bash -c "for k in ob1 ob2 ob3; do v=\$(grep -o \"\$k=[0-9]*\" <<< '$s' | cut -d= -f2); (( v >= 8 && v <= 12 )) || exit 1; done"
+eq "$(udp_pairs)" 20 "roundrobin: два UDP-пакета разом с одного порта — оба с ответом"
+check "roundrobin: повторы SYN не меняют выход" one_exit tcp "curl -s -m 8 http://$SILENT/"
+s=""; for _ in 1 2 3 4 5 6; do s+="$(exit_of 1) "; sleep 3; done      # реже прохода наблюдателя: круг не начинается заново
+echo "       roundrobin, редкие соединения: $s"
+check "roundrobin: редкие соединения тоже по кругу" bash -c "for k in ob1 ob2 ob3; do (( \$(grep -o \$k <<< '$s' | wc -l) == 2 )) || exit 1; done"
 
 section "ping: самый быстрый, переключение, без дёрганья, смерть выбранного"
 delay 1 100; delay 2 30; delay 3 60
@@ -222,7 +255,20 @@ section "MTU: большие загрузки и пакеты"
 M balancer random >/dev/null
 check "50 МБ к клиенту через каскад" bash -c "[[ \$(docker exec vpnm-client1 curl -s -m 60 -o /dev/null -w '%{size_download}' http://$NET_IP:8000/bytes/52428800) == 52428800 ]]"
 check "20 МБ от клиента через каскад" bash -c "[[ \$(docker exec vpnm-client1 bash -c 'head -c 20971520 /dev/urandom | curl -s -m 60 --data-binary @- http://$NET_IP:8000/up') == 20971520 ]]"
-check "пинг 1392 байт без фрагментации" cli 1 "ping -c 3 -W 2 -M do -s 1392 $NET_IP >/dev/null"
+cli 1 "nft add table ip noicmp; nft 'add chain ip noicmp in { type filter hook input priority 0; }'; nft add rule ip noicmp in icmp type destination-unreachable drop; ip route flush cache"
+check "ICMP до клиента не доходит: 20 МБ от клиента всё равно проходят" bash -c "[[ \$(docker exec vpnm-client1 bash -c 'head -c 20971520 /dev/urandom | curl -s -m 60 --data-binary @- http://$NET_IP:8000/up') == 20971520 ]]"
+cli 1 "nft delete table ip noicmp"
+eq "$(mtus)" "1360 1360 1360" "MTU outbound'ов по умолчанию 1360"
+check "пинг 1332 байт (MTU outbound'а) без фрагментации" cli 1 "ping -c 3 -W 2 -M do -s 1332 $NET_IP >/dev/null"
+cli 1 "ping -c 2 -W 2 -M do -s 1392 $NET_IP >/dev/null 2>&1; true"     # число смотрим в кэше маршрута: уже зная MTU, ping его не пишет
+check "крупнее — клиент узнаёт MTU пути от сервера (PMTUD)" cli 1 "ip route get $NET_IP | grep -q 'mtu 1360'"
+srv "ip link set ob1 mtu 1420"
+check "сбитый MTU наблюдатель возвращает" wait_for 15 mtus_default
+srv "sed -i \$'/^\\\\[Interface\\\\]/a mtu=1300 # \\xe9' $ROOT/etc/outbounds/ob2.conf; systemctl restart $PKG-outbound@ob2"
+check "MTU из конфига outbound'а важнее умолчания" wait_for 15 bash -c "[[ \$(docker exec vpnm-server cat /sys/class/net/ob2/mtu) == 1300 ]]"
+srv "LC_ALL=C sed -i '/^mtu=1300/d' $ROOT/etc/outbounds/ob2.conf; systemctl restart $PKG-outbound@ob2"
+check "без строки MTU — снова 1360" wait_for 15 bash -c "[[ \$(docker exec vpnm-server cat /sys/class/net/ob2/mtu) == 1360 ]]"
+check "ob2 снова жив" wait_for 30 alive_is 2 True
 
 # ======================================================================
 section "Падение и возврат outbound'а: TCP рвётся, UDP переходит"
@@ -295,8 +341,11 @@ check "наблюдатель записал восстановление в ж�
 # ======================================================================
 section "outbound remove и add при включённом каскаде"
 M balancer roundrobin >/dev/null
+spread 1 6 >/dev/null
+check "у ob2 есть соединения" srv "conntrack -L --mark $((2 << 24))/$((127 << 24)) 2>/dev/null | grep -q ."
 M outbound remove exit2 -y >/dev/null 2>&1
 check "remove: правило ufw и ip rule ob2 сняты" srv "! ufw status | grep -qE ' ob2 ' && ! ip rule | grep -q 'lookup 102'"
+check "remove: соединения ob2 сброшены" srv "! conntrack -L --mark $((2 << 24))/$((127 << 24)) 2>/dev/null | grep -q ."
 s=$(spread 1 9)
 eq "$(cnt "$s" ob2)$(cnt "$s" direct)$(cnt "$s" none)" 000 "удалённый ob2 не получает соединений, остальные работают"
 M --lang ru outbound add exit2 --conf /root/ob/ob2.conf >/dev/null 2>&1
@@ -324,15 +373,18 @@ check "каскад, наблюдатель, VPN и outbound'ы поднялис
 check "клиент снова через каскад" wait_for 60 client_ok 1
 s=$(spread 1 10)
 eq "$(cnt "$s" direct)" 0 "после перезагрузки — ни одного запроса напрямую"
+eq "$(mtus)" "1360 1360 1360" "после перезагрузки MTU outbound'ов на месте"
 
 section "Обновление пакета без разрыва"
 check "до обновления все живы" wait_for 30 alive_count 3
 cli 1 "rm -f /tmp/ping; (ping -i 0.2 -c 100 $NET_IP > /tmp/ping 2>&1 &)"
 download 4M
 sleep 2
+srv "for n in 1 2 3; do ip link set ob\$n mtu 1420; done"      # как после прежней версии
 t0=$(srv "date +%s")
 eq "$(srv "dpkg -i $DEB_IN >/dev/null 2>&1; echo \$?")" 0 "dpkg -i поверх установленного"
 check "наблюдатель работает после обновления, без перезапусков по кругу" wait_for 10 srv "systemctl is-active --quiet $PKG-balancer.service && [[ \$(systemctl show -p NRestarts --value $PKG-balancer.service) == 0 ]]"
+check "после обновления MTU outbound'ов 1360" wait_for 15 mtus_default
 check "новый наблюдатель пишет состояние" wait_for 15 srv "python3 -c \"import json,sys; sys.exit(not json.load(open('/run/$PKG/balancer.json'))['updated'] > $t0)\""
 check "состояние пережило перезапуск: никто не стал мёртвым" srv "! journalctl -u $PKG-balancer.service --since @$t0 -o cat --no-pager | grep -q 'мёртв\|dead'"
 check "загрузка 50 МБ не прервалась" wait_for 40 dl_done_full
@@ -356,6 +408,7 @@ eq "$rc" 0 "restore"
 check "каскад восстановлен со всеми outbound'ами" wait_for 20 alive_count 3
 eq "$(M balancer --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["balancer"])')" load "режим балансера восстановлен"
 check "клиент через каскад после restore" wait_for 60 client_ok 1
+eq "$(mtus)" "1360 1360 1360" "после restore MTU outbound'ов 1360"
 
 section "apt remove и повторная установка"
 srv "DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq $PKG >/dev/null 2>&1"
