@@ -170,7 +170,7 @@ eq "$(M status --json | jget 'd["status"]["engine"]')" userspace "status: usersp
 srv "mkdir -p $ROOT/engine && cp $ROOT/bin/amneziawg-go $ROOT/engine/ && echo 'amneziawg-go master (test), built 2026-01-01' > $ROOT/engine/VERSION && systemctl restart $PKG@$IFACE.service"
 check "после перезапуска работает сборка из engine/" engine_pid engine
 out=$(M status 2>&1)
-check "status: движок build, версия своей сборки" bash -c "grep -qE '^Движок +userspace \(своя сборка amneziawg-go\); amneziawg-go master \(test\)' <<< \"\$1\" && ! grep -q 'v3.1.20260828' <<< \"\$1\"" _ "$out"
+check "status: движок build, версия своей сборки" bash -c "grep -qE '^Движок +userspace \(своя сборка amneziawg-go\); amneziawg-go master \(test\)' <<< \"\$1\" && ! grep -qF \"\$2\" <<< \"\$1\"" _ "$out" "$(srv "sed -n 's/^amneziawg-go //p' $ROOT/VERSIONS")"
 srv "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --reinstall $DEB_IN >/dev/null 2>&1"
 check "после переустановки пакета сборка на месте" srv "test -x $ROOT/engine/amneziawg-go && grep -q test $ROOT/engine/VERSION"
 srv "systemctl restart $PKG@$IFACE.service"

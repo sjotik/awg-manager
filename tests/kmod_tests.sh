@@ -30,6 +30,11 @@ jget() { python3 -c "import sys, json; d=json.load(sys.stdin); print(eval(sys.ar
 ./env.sh down; ./env.sh up "$BASE" || { echo "стенд не поднялся"; exit 1; }
 [[ -n "${KEEP:-}" ]] || trap './env.sh down' EXIT
 srv "apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $DEB_IN >/dev/null 2>&1"
+# версии — из самого пакета, не из теста: пакета и исходников модуля; «новее» — от них же
+PV=$(srv "dpkg-query -W -f='\${Version}' $PKG")
+KMV=$(srv "sed -n 's/^PACKAGE_VERSION=\"\\?\\([^\"]*\\)\"\\?\$/\\1/p' $ROOT/kmod/dkms.conf")
+KMV1=$KMV.1; KMV2=$KMV.2
+check "версии пакета ($PV) и исходников модуля (${KMV:-?}) прочитаны из пакета" bash -c "[[ -n '$PV' && '$KMV' =~ ^[0-9]+(\.[0-9]+)+\$ ]]"
 SETUP="--lang ru --subnet 10.66.66.0/24 --port 51888 --iface eth0 --endpoint $SRV_IP --dns 1.1.1.1 --qr no"
 
 # ======================================================================
@@ -47,7 +52,7 @@ check "engine kernel: причина в сообщении" has "$out" "конт
 out=$(srv "$PKG setup -y --force $SETUP --engine kernel 2>&1"); rc=$?
 eq "$rc" 0 "setup --engine kernel в контейнере не падает"
 check "setup --engine kernel: предупреждение и userspace" bash -c "grep -q 'модуль ядра не используется' <<< \"\$1\" && docker exec vpnm-server grep -qx engine=userspace $ROOT/etc/server" _ "$out"
-eq "$(srv "$PKG status --json" | jget 'd["status"]["engine"], d["status"]["kmod"]["bundled"]')" "('userspace', '3.1.20260906')" "status --json: userspace, версия исходников в пакете"
+eq "$(srv "$PKG status --json" | jget 'd["status"]["engine"], d["status"]["kmod"]["bundled"]')" "('userspace', '$KMV')" "status --json: userspace, версия исходников в пакете"
 check "в пакете исходники и dkms.conf со своим именем" srv "grep -qx 'PACKAGE_NAME=\"awg-manager-amneziawg\"' $ROOT/kmod/dkms.conf && test -f $ROOT/kmod/main.c && test -f $ROOT/kmod/COPYING"
 
 # ======================================================================
@@ -66,39 +71,39 @@ eq "$rc" 0 "engine kernel: сборка прошла"
 check "сообщает, какие пакеты ставит" has "$out" "Будут установлены пакеты для сборки.*dkms"
 check "dkms: модуль собран и установлен для $KV" srv "dkms status -m awg-manager-amneziawg -k $KV | grep -q installed"
 check "файл модуля amneziawg.ko на месте" srv "find /lib/modules/$KV -name 'amneziawg.ko*' | grep -q ."
-check "исходники скопированы в /usr/src" srv "test -f /usr/src/awg-manager-amneziawg-3.1.20260906/dkms.conf"
+check "исходники скопированы в /usr/src" srv "test -f /usr/src/awg-manager-amneziawg-$KMV/dkms.conf"
 eq "$(srv "grep ^engine= $ROOT/etc/server")" "engine=kernel" "выбор записан: kernel"
 out=$(srv "env VPNM_KMOD_KERNEL=$KV $PKG status 2>&1")
 check "status: выбран модуль, но работает userspace — предупреждение" has "$out" "выбран модуль ядра, но модуль не загружен"
 eq "$(srv "env VPNM_KMOD_KERNEL=$KV $PKG engine --json" | jget 'd["engine"]["engine_configured"], d["engine"]["kmod"]["version"], d["engine"]["kmod"]["built_for_kernel"]')" \
-   "('kernel', '3.1.20260906', True)" "engine --json: состояние модуля"
+   "('kernel', '$KMV', True)" "engine --json: состояние модуля"
 eq "$(srv "systemctl is-active $PKG@$IFACE.service")" active "служба работает (на amneziawg-go)"
 
 # ======================================================================
 section "Пакет: переустановка, обновление с новой версией модуля"
 out=$(srv "env $HOOK DEBIAN_FRONTEND=noninteractive apt-get install -y -q --reinstall $DEB_IN 2>&1")
 check "переустановка той же версии: модуль не пересобирается" bash -c "! grep -q 'Сборка модуля' <<< \"\$1\" && docker exec vpnm-server dkms status -m awg-manager-amneziawg -k $KV | grep -q installed" _ "$out"
-# пакет 0.1.1 с исходниками модуля новой версии
-srv "rm -rf /tmp/up && dpkg-deb -R $DEB_IN /tmp/up && sed -i 's/^Version: .*/Version: 0.1.1/' /tmp/up/DEBIAN/control \
-     && sed -i 's/^PACKAGE_VERSION=.*/PACKAGE_VERSION=\"3.1.29991231\"/' /tmp/up/opt/$PKG/kmod/dkms.conf \
+# пакет заведомо новее текущего, с исходниками модуля новой версии
+srv "rm -rf /tmp/up && dpkg-deb -R $DEB_IN /tmp/up && sed -i 's/^Version: .*/Version: $PV+up1/' /tmp/up/DEBIAN/control \
+     && sed -i 's/^PACKAGE_VERSION=.*/PACKAGE_VERSION=\"$KMV1\"/' /tmp/up/opt/$PKG/kmod/dkms.conf \
      && dpkg-deb -b /tmp/up /tmp/awg-up.deb >/dev/null"
 t0=$(srv "systemctl show -p ActiveEnterTimestampMonotonic --value $PKG@$IFACE.service")
 out=$(srv "env $HOOK DEBIAN_FRONTEND=noninteractive apt-get install -y -q /tmp/awg-up.deb 2>&1"); rc=$?
 eq "$rc" 0 "обновление пакета"
-check "обновление: собрана новая версия модуля, подсказка про restart" has "$out" "Собрана новая версия модуля ядра (3.1.29991231)"
-eq "$(srv "dkms status -m awg-manager-amneziawg | sed 's/,.*//'")" "awg-manager-amneziawg/3.1.29991231" "в DKMS только новая версия"
-check "исходники старой версии убраны" srv "! test -e /usr/src/awg-manager-amneziawg-3.1.20260906 && test -d /usr/src/awg-manager-amneziawg-3.1.29991231"
+check "обновление: собрана новая версия модуля, подсказка про restart" has "$out" "Собрана новая версия модуля ядра ($KMV1)"
+eq "$(srv "dkms status -m awg-manager-amneziawg | sed 's/,.*//'")" "awg-manager-amneziawg/$KMV1" "в DKMS только новая версия"
+check "исходники старой версии убраны" srv "! test -e /usr/src/awg-manager-amneziawg-$KMV && test -d /usr/src/awg-manager-amneziawg-$KMV1"
 eq "$(srv "systemctl show -p ActiveEnterTimestampMonotonic --value $PKG@$IFACE.service")" "$t0" "VPN при обновлении не перезапускался"
 
 # ======================================================================
 section "Обновление, при котором новая версия не собирается: старый модуль остаётся"
-srv "rm -rf /tmp/up2 && dpkg-deb -R /tmp/awg-up.deb /tmp/up2 && sed -i 's/^Version: .*/Version: 0.1.2/' /tmp/up2/DEBIAN/control \
-     && sed -i 's/^PACKAGE_VERSION=.*/PACKAGE_VERSION=\"3.1.29991232\"/' /tmp/up2/opt/$PKG/kmod/dkms.conf \
+srv "rm -rf /tmp/up2 && dpkg-deb -R /tmp/awg-up.deb /tmp/up2 && sed -i 's/^Version: .*/Version: $PV+up2/' /tmp/up2/DEBIAN/control \
+     && sed -i 's/^PACKAGE_VERSION=.*/PACKAGE_VERSION=\"$KMV2\"/' /tmp/up2/opt/$PKG/kmod/dkms.conf \
      && echo '#error broken' >> /tmp/up2/opt/$PKG/kmod/main.c && dpkg-deb -b /tmp/up2 /tmp/awg-up2.deb >/dev/null"
 out=$(srv "env $HOOK DEBIAN_FRONTEND=noninteractive apt-get install -y -q /tmp/awg-up2.deb 2>&1"); rc=$?
 eq "$rc" 0 "обновление пакета не падает из-за модуля"
-check "сообщение: новая версия не собралась, работает прежняя" has "$out" "новая версия модуля ядра (3.1.29991232) не собралась, работает прежняя (3.1.29991231)"
-eq "$(srv "dkms status -m awg-manager-amneziawg -k $KV | sed 's/,.*//'")" "awg-manager-amneziawg/3.1.29991231" "рабочая версия модуля осталась"
+check "сообщение: новая версия не собралась, работает прежняя" has "$out" "новая версия модуля ядра ($KMV2) не собралась, работает прежняя ($KMV1)"
+eq "$(srv "dkms status -m awg-manager-amneziawg -k $KV | sed 's/,.*//'")" "awg-manager-amneziawg/$KMV1" "рабочая версия модуля осталась"
 check "журнал сборки сохранён в /root" srv "test -s /root/awg-manager-amneziawg-make.log"
 srv "env $HOOK DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --allow-downgrades /tmp/awg-up.deb >/dev/null 2>&1"
 

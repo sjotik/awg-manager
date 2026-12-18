@@ -42,6 +42,7 @@ else
     sudo cp "$DEB" /root/
 fi
 vm "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq /root/$(basename "$DEB") python3 curl >/dev/null 2>&1"
+KMV=$(vm "sed -n 's/^PACKAGE_VERSION=\"\\?\\([^\"]*\\)\"\\?\$/\\1/p' $ROOT/kmod/dkms.conf")      # версия исходников модуля — из пакета
 
 # клиент в пространстве имён cli: veth 10.200.0.2 → сервер 10.200.0.1
 vm 'cat > /root/netns.sh <<EOF
@@ -71,7 +72,7 @@ check "модуль собран и установлен через DKMS" vm "dk
 check "модуль загружен" vm "test -d /sys/module/amneziawg"
 eq "$(kind)" kernel "awg0 работает на модуле ядра"
 out=$(vm "$PKG status")
-check "status: «модуль ядра», версия, ядро" has "$out" "Движок .*модуль ядра: amneziawg 3.1.20260906 (DKMS), ядро $KV0"
+check "status: «модуль ядра», версия, ядро" has "$out" "Движок .*модуль ядра: amneziawg $KMV (DKMS), ядро $KV0"
 
 section "VPN через модуль ядра"
 vm "$PKG add alice >/dev/null 2>&1"
@@ -130,8 +131,8 @@ fi
 # ======================================================================
 section "Модуля для работающего ядра нет: VPN сам переходит на amneziawg-go"
 KV=$(vm "uname -r")
-vm "systemctl stop $PKG@awg0.service; modprobe -r amneziawg; dkms uninstall -m $DMS -v 3.1.20260906 -k $KV >/dev/null 2>&1
-    dkms unbuild -m $DMS -v 3.1.20260906 -k $KV >/dev/null 2>&1; depmod -a; systemctl start $PKG@awg0.service"
+vm "systemctl stop $PKG@awg0.service; modprobe -r amneziawg; dkms uninstall -m $DMS -v $KMV -k $KV >/dev/null 2>&1
+    dkms unbuild -m $DMS -v $KMV -k $KV >/dev/null 2>&1; depmod -a; systemctl start $PKG@awg0.service"
 eq "$(vm "systemctl is-active $PKG@awg0.service")" active "служба активна без модуля"
 eq "$(kind)" userspace "работает amneziawg-go"
 client_up alice
