@@ -279,7 +279,7 @@ victim=$(tcp_ob)
 if [[ -z $victim ]]; then
     bad "отправка не найдена в conntrack — выход для падения не выбран"; victim=1
 fi
-for _ in 1 2 3 4 5 6 7 8; do                    # UDP-поток — через тот же выход (порт источника случайный)
+for _ in $(seq 1 16); do                         # UDP-поток — через тот же выход: выход случаен, 16 промахов подряд при 3 выходах — ~0,15 %
     udp_start; sleep 1
     [[ $(udp_last) == "$victim" ]] && break
 done

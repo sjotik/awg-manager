@@ -322,7 +322,9 @@ eq "$(docker exec vpnm-client1 curl -s -o /dev/null -w '%{size_download}' http:/
 M collect --force >/dev/null 2>&1
 read -r _ tx3 _ tt3 <<< "$(rt)"
 eq "$((tt3-tt2))" "$tx3" "прирост после сброса = новый счётчик"
-check "итог вырос на 10-11 MiB" bash -c "(( $tt3-$tt2 >= 10*$MiB && $tt3-$tt2 <= 11*$MiB ))"
+d=$((tt3 - tt2))
+if (( d >= 10*MiB && d <= 11*MiB )); then ok "итог вырос на 10-11 MiB"
+else bad "итог вырос на 10-11 MiB" "прирост $d Б ($(( d / 1024 )) KiB): счётчик $tx3 Б"; fi
 
 # ======================================================================
 section "setup --force без вопросов, английский"
