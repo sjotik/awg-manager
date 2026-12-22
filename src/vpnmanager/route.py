@@ -1,28 +1,26 @@
-"""Маршрут клиента: cascade (балансер), direct (прямо с этого сервера) или свой outbound (только awg-manager).
+"""Client route: cascade (balancer), direct (from this server) or a pinned outbound (awg-manager only).
 
-Хранится в clients.csv двумя колонками в конце: route — cascade | direct | outbound:ИМЯ (пусто или мусор —
-cascade), fallback — blocked | cascade | direct (что делать, когда outbound клиента мёртв или его нет; пусто или
-мусор — blocked). Outbound — по имени, а не по номеру: номера переиспользуются, имя уникально. Префикс outbound:
-делает запись однозначной и для outbound'а с именем direct, оставшегося от 0.2.0.
+Stored as the last two clients.csv columns: route = cascade | direct | outbound:NAME (empty/garbage = cascade),
+fallback = blocked | cascade | direct for when the pinned outbound is dead or gone (empty/garbage = blocked).
+Outbounds are referenced by name (numbers are reused); the outbound: prefix keeps an outbound named "direct"
+from 0.2.0 unambiguous.
 
-Без обратных импортов (как obstate.py): данные (клиенты, реестр outbound'ов, мёртвые, включён ли каскад)
-передаются аргументами, модуль только считает.
+No back imports (like obstate.py): clients, outbound registry, dead set and cascade state come in as arguments.
 """
 
 import ipaddress
 
-from .util import Fail
+from .util import EXIT_USAGE, Fail
 
-MODES = ("cascade", "direct")                   # ключевые слова маршрута, кроме имени outbound'а
+MODES = ("cascade", "direct")                   # route keywords besides an outbound name
 FALLBACKS = ("blocked", "cascade", "direct")
 DEFAULT_FALLBACK = "blocked"
-RESERVED = ("cascade", "direct", "blocked")     # такие имена outbound'ов не даются: совпали бы с ключевыми словами
+RESERVED = ("cascade", "direct", "blocked")     # outbound names that would clash with keywords
 PREFIX = "outbound:"
 
 
 def parse(c) -> tuple:
-    """Строка клиента → (mode, outbound, fallback): mode cascade | direct | outbound; outbound — имя или None;
-    fallback — значение только у закреплённого за outbound'ом, иначе None."""
+    """Client row → (mode, outbound name or None, fallback — only for pinned clients, else None)."""
     r = (c.get("route") or "").strip()
     if r == "direct":
         return "direct", None, None
@@ -33,41 +31,36 @@ def parse(c) -> tuple:
 
 
 def encode(mode, ob=None, fallback=None) -> dict:
-    """(mode, outbound, fallback) → поля строки клиента. Резерв у закреплённого пишется явно: будущая смена
-    умолчания в коде не поменяет поведение уже настроенных клиентов."""
+    """(mode, outbound, fallback) → client row fields. The fallback is always written explicitly so a future
+    default change does not alter configured clients."""
     if mode == "outbound":
         return {"route": PREFIX + ob, "fallback": fallback or DEFAULT_FALLBACK}
     return {"route": "direct" if mode == "direct" else "cascade", "fallback": ""}
 
 
 def pinned(clients, ob=None) -> list:
-    """Имена клиентов, закреплённых за outbound'ом ob (None — за любым)."""
-    out = []
-    for c in clients:
-        m, o, _ = parse(c)
-        if m == "outbound" and (ob is None or o == ob):
-            out.append(c["name"])
-    return out
+    """Names of clients pinned to outbound ob (None: to any)."""
+    return [c["name"] for c in clients
+            if (r := parse(c))[0] == "outbound" and (ob is None or r[1] == ob)]
 
 
 def resolve(value, ob_names, allow_cascade=True) -> tuple:
-    """Значение маршрута из команды → (mode, outbound). Сначала ключевые слова, затем имя outbound'а.
-    Ключевое слово, совпавшее с именем outbound'а из 0.2.0, — отказ с подсказкой пересоздать outbound:
-    молча выбрать одно из двух значений нельзя."""
+    """Route value from a command → (mode, outbound): keywords first, then outbound names. A keyword that is
+    also a 0.2.0 outbound name is refused with a hint to recreate the outbound."""
     v = (value or "").strip()
     if v in RESERVED and v in ob_names:
         raise Fail("route_ambiguous", v, v)
     if v == "direct" or (v == "cascade" and allow_cascade):
         return v, None
     if v in RESERVED:
-        raise Fail("route_bad_value", v, code=2)
+        raise Fail("route_bad_value", v, code=EXIT_USAGE)
     if v not in ob_names:
         raise Fail("route_ob_not_found", v, ", ".join(sorted(n for n in ob_names if n not in RESERVED)) or "—")
     return "outbound", v
 
 
 def nets(c) -> list:
-    """IPv4-сети клиента из ips (как есть: /32 или префикс — у подхваченных бывают сети за клиентом)."""
+    """Client IPv4 networks from ips as stored (/32, or a prefix for imported clients with networks behind)."""
     out = []
     for x in (c.get("ips") or "").split():
         try:
@@ -80,11 +73,10 @@ def nets(c) -> list:
 
 
 def effective(mode, ob, fallback, ids_by_name, dead, on, pick_ok) -> tuple:
-    """Что действует сейчас: (target, outbound, reason). target cascade | direct | outbound | blocked.
-    reason: None | cascade_off | all_dead | outbound_dead | outbound_missing.
-    Непроверенный outbound считается живым (как в obstate.choice). Каскад выключен — балансера нет: маршрут
-    cascade выходит напрямую (как без каскада), а резерв cascade — блокировка (закреплённый клиент не должен
-    молча светить адрес этого сервера)."""
+    """Route in effect: (target cascade|direct|outbound|blocked, outbound, reason).
+    reason: None | cascade_off | all_dead | outbound_dead | outbound_missing. Unprobed counts as alive.
+    With cascade off there is no balancer: route cascade goes direct, while fallback cascade blocks
+    (a pinned client must never silently expose this server's address)."""
     if mode == "direct":
         return "direct", None, None
     if mode == "cascade":
@@ -103,13 +95,11 @@ def effective(mode, ob, fallback, ids_by_name, dead, on, pick_ok) -> tuple:
 
 
 def plan(clients, rows, dead, on, pick_ok) -> dict:
-    """Действующие маршруты всех клиентов и группы адресов для nft.
-    Возвращает {'eff': {имя: (target, outbound, reason)}, 'direct': [сеть], 'blocked': [сеть],
-    'pin': [(сеть, номер outbound'а)], 'guard': [сеть], 'warnings': [(ключ, имя)]}.
-    guard — адреса закреплённых, чей outbound работает: при выключенном каскаде только они под запретом
-    прямого выхода. Пересечения сетей между клиентами в группах — первый по порядку в файле выигрывает,
-    остальные пропускаются с предупреждением: иначе nft отклонил бы всю транзакцию, а провал правил при
-    загрузке — это VPN, который не запустился."""
+    """Effective routes of all clients and nft address groups:
+    {'eff': {name: (target, outbound, reason)}, 'direct': [net], 'blocked': [net], 'pin': [(net, outbound no.)],
+    'guard': [net], 'warnings': [(key, name)]}. guard = pinned clients with a working outbound (the only ones
+    barred from direct exit while cascade is off). Overlapping networks: the first client in the file wins and
+    the rest are skipped with a warning, since nft would reject the whole transaction and the VPN would not start."""
     ids_by_name = {r["name"]: int(r["id"]) for r in rows}
     dead = set(dead)
     out = {"eff": {}, "direct": [], "blocked": [], "pin": [], "guard": [], "warnings": []}
@@ -122,7 +112,7 @@ def plan(clients, rows, dead, on, pick_ok) -> dict:
                  "pin" if target == "outbound" else
                  "blocked" if target == "blocked" and mode == "outbound" else None)
         if group is None:
-            continue                            # общий поток: балансер (или без каскада — как без него)
+            continue                            # shared flow: balancer (or plain routing when cascade is off)
         ns = nets(c)
         if not ns:
             out["warnings"].append(("route_no_ipv4", c["name"]))
@@ -143,7 +133,7 @@ def plan(clients, rows, dead, on, pick_ok) -> dict:
 
 
 def view(c, eff) -> dict:
-    """Объект маршрута для JSON: настроенный и действующий."""
+    """Route for JSON: configured and effective."""
     mode, ob, fb = parse(c)
     target, eob, reason = eff
     return {"mode": mode, "outbound": ob, "fallback": fb,
@@ -151,7 +141,7 @@ def view(c, eff) -> dict:
 
 
 def summary(clients, eff) -> dict:
-    """Сводка для cascade/status: сколько клиентов с каким маршрутом настроено и что действует."""
+    """Summary for cascade/status: clients per configured and effective route."""
     conf = {"cascade": 0, "direct": 0, "outbound": 0}
     now = {"cascade": 0, "direct": 0, "outbound": 0, "blocked": 0}
     fb = 0

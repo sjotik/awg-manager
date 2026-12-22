@@ -2,7 +2,7 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { fileURLToPath } from 'node:url'
 
-// документация лежит в docs/ репозитория; при сборке в контейнере она подключена как /docs
+// docs live in the repository's docs/; the container build mounts them as /docs
 const docs = process.env.DOCS_DIR || fileURLToPath(new URL('../../docs', import.meta.url))
 
 export default defineConfig({

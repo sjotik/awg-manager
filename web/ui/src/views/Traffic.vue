@@ -1,5 +1,5 @@
 <script setup>
-// Трафик за месяц: итоги, по клиентам с полосами; листание месяцев; «Собрать сейчас»
+// Monthly traffic: totals, per-client bars, month paging, Collect now
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { t, bytes, prefs } from '../i18n.js'
 import { api } from '../api.js'
@@ -8,7 +8,7 @@ import { attempt } from '../ui.js'
 import Icon from '../components/Icon.vue'
 import { TRAFFIC_REFRESH_MS } from '../limits.js'
 
-// месяц — по часам браузера (сервер считает границы месяца по своему часовому поясу)
+// month by the browser clock (the server uses its own time zone for month bounds)
 const now = new Date()
 const cur = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
 const month = computed(() => (/^\d{4}-\d{2}$/.test(route.query.month || '') ? route.query.month : cur))
@@ -17,10 +17,10 @@ const busy = ref(false)
 async function load() {
   const m = month.value
   const r = await attempt(() => api('stats', { params: { month: m } }))
-  if (m === month.value) data.value = r          // пока ждали, перелистнули месяц
+  if (m === month.value) data.value = r          // the month changed meanwhile
 }
 watch(month, load, { immediate: true })
-// текущий месяц — живые цифры (снимок + прирост счётчиков): обновлять, пока страница открыта
+// current month is live (snapshot + counter delta): refresh while the page is open
 const timer = setInterval(() => { if (month.value === cur && !document.hidden) load() }, TRAFFIC_REFRESH_MS)
 onUnmounted(() => clearInterval(timer))
 
@@ -29,7 +29,7 @@ function shift(d) {
   const x = new Date(Date.UTC(y, m - 1 + d, 1)).toISOString().slice(0, 7)
   if (x <= cur) setQuery({ month: x })
 }
-// период явно: «1 – 22 декабря» у текущего месяца (по сегодня), «1 – 30 ноября» у прошлых
+// explicit period: "1 – 22 December" for the current month (up to today), "1 – 30 November" for past ones
 const range = computed(() => {
   const [y, m] = month.value.split('-').map(Number)
   const last = month.value === cur ? now.getDate() : new Date(y, m, 0).getDate()

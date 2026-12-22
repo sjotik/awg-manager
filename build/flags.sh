@@ -1,8 +1,8 @@
 #!/bin/bash
 #
-# Флаги стран для панели: PNG 48×36 из набора flag-icons (MIT, https://github.com/lipis/flag-icons).
-# Во флаге 20×15 гербы не видны, а SVG с гербом весит до 190 КБ — поэтому растр. Только двухбуквенные коды.
-# Результат: build/out/flags/{xx}.png и LICENSE
+# Country flags for the panel: PNG 48×36 from flag-icons (MIT, https://github.com/lipis/flag-icons).
+# Coats of arms are invisible at 20×15 and such SVGs weigh up to 190 KB, hence raster. Two-letter codes only.
+# Output: build/out/flags/{xx}.png and LICENSE
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=build/out/flags

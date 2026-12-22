@@ -1,19 +1,18 @@
 #!/bin/bash
 #
-# Тесты модуля ядра awg-manager в контейнере: отказ в контейнере и вся работа с DKMS
-# (сборка, обновление пакета, удаление). Загрузить модуль в контейнере нельзя — это проверяют
-# тесты в виртуальной машине (tests/vm/kmod_vm_tests.sh).
-#   tests/kmod_tests.sh [образ]
+# awg-manager kernel module tests in a container: refusal in containers and all DKMS work
+# (build, package upgrade, removal). Loading the module needs a VM (tests/vm/kmod_vm_tests.sh).
+#   tests/kmod_tests.sh [image]
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 
-export PROTO=awg   # для common.sh
+export PROTO=awg   # for common.sh
 BASE="${1:-debian:trixie}"
 PKG="awg-manager"
 ROOT="/opt/$PKG"
 IFACE=awg0
-SRV_IP=172.30.0.10
+SRV_IP=172.22.0.10
 # shellcheck source=common.sh
 source ./common.sh
 
@@ -24,13 +23,13 @@ check(){ local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi;
 eq()   { [[ "$1" == "$2" ]] && ok "$3" || bad "$3" "ожидалось: [$2], получено: [$1]"; }
 has()  { grep -q -- "$2" <<< "$1"; }
 section(){ printf '\n\033[1m== %s\033[0m\n' "$1"; }
-srv()  { docker exec -i vpnm-server bash -c "$1"; }
+srv()  { docker exec -i vpnt-server bash -c "$1"; }
 jget() { python3 -c "import sys, json; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$1"; }
 
 ./env.sh down; ./env.sh up "$BASE" || { echo "стенд не поднялся"; exit 1; }
 [[ -n "${KEEP:-}" ]] || trap './env.sh down' EXIT
 srv "apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $DEB_IN >/dev/null 2>&1"
-# версии — из самого пакета, не из теста: пакета и исходников модуля; «новее» — от них же
+# versions come from the package itself (package and module sources); "newer" is derived from them
 PV=$(srv "dpkg-query -W -f='\${Version}' $PKG")
 KMV=$(srv "sed -n 's/^PACKAGE_VERSION=\"\\?\\([^\"]*\\)\"\\?\$/\\1/p' $ROOT/kmod/dkms.conf")
 KMV1=$KMV.1; KMV2=$KMV.2
@@ -39,11 +38,11 @@ SETUP="--lang ru --subnet 10.66.66.0/24 --port 51888 --iface eth0 --endpoint $SR
 
 # ======================================================================
 section "В контейнере модуль ядра недоступен"
-out=$(printf '1\n' | docker exec -i vpnm-server bash -c "$PKG setup $SETUP 2>&1"); rc=$?
+out=$(printf '1\n' | docker exec -i vpnt-server bash -c "$PKG setup $SETUP 2>&1"); rc=$?
 check "пункт 1 помечен недоступным с причиной" has "$out" "модуль ядра.*недоступно"
 check "причина — контейнер" has "$out" "сервер — контейнер (docker)"
 check "выбор недоступного пункта отклонён" bash -c "(( $rc != 0 )) && grep -q 'Выберите 1, 2 или 3' <<< \"\$1\"" _ "$out"
-out=$(printf '\n' | docker exec -i vpnm-server bash -c "$PKG setup $SETUP 2>&1"); rc=$?
+out=$(printf '\n' | docker exec -i vpnt-server bash -c "$PKG setup $SETUP 2>&1"); rc=$?
 eq "$rc" 0 "Enter — по умолчанию userspace, раз модуль недоступен"
 eq "$(srv "grep ^engine= $ROOT/etc/server")" "engine=userspace" "выбран userspace"
 out=$(srv "$PKG engine kernel -y 2>&1"); rc=$?
@@ -51,7 +50,7 @@ eq "$rc" 1 "engine kernel: отказ, код 1"
 check "engine kernel: причина в сообщении" has "$out" "контейнер"
 out=$(srv "$PKG setup -y --force $SETUP --engine kernel 2>&1"); rc=$?
 eq "$rc" 0 "setup --engine kernel в контейнере не падает"
-check "setup --engine kernel: предупреждение и userspace" bash -c "grep -q 'модуль ядра не используется' <<< \"\$1\" && docker exec vpnm-server grep -qx engine=userspace $ROOT/etc/server" _ "$out"
+check "setup --engine kernel: предупреждение и userspace" bash -c "grep -q 'модуль ядра не используется' <<< \"\$1\" && docker exec vpnt-server grep -qx engine=userspace $ROOT/etc/server" _ "$out"
 eq "$(srv "$PKG status --json" | jget 'd["status"]["engine"], d["status"]["kmod"]["bundled"]')" "('userspace', '$KMV')" "status --json: userspace, версия исходников в пакете"
 check "в пакете исходники и dkms.conf со своим именем" srv "grep -qx 'PACKAGE_NAME=\"awg-manager-amneziawg\"' $ROOT/kmod/dkms.conf && test -f $ROOT/kmod/main.c && test -f $ROOT/kmod/COPYING"
 
@@ -82,8 +81,8 @@ eq "$(srv "systemctl is-active $PKG@$IFACE.service")" active "служба ра�
 # ======================================================================
 section "Пакет: переустановка, обновление с новой версией модуля"
 out=$(srv "env $HOOK DEBIAN_FRONTEND=noninteractive apt-get install -y -q --reinstall $DEB_IN 2>&1")
-check "переустановка той же версии: модуль не пересобирается" bash -c "! grep -q 'Сборка модуля' <<< \"\$1\" && docker exec vpnm-server dkms status -m awg-manager-amneziawg -k $KV | grep -q installed" _ "$out"
-# пакет заведомо новее текущего, с исходниками модуля новой версии
+check "переустановка той же версии: модуль не пересобирается" bash -c "! grep -q 'Сборка модуля' <<< \"\$1\" && docker exec vpnt-server dkms status -m awg-manager-amneziawg -k $KV | grep -q installed" _ "$out"
+# a package newer than the current one, with newer module sources
 srv "rm -rf /tmp/up && dpkg-deb -R $DEB_IN /tmp/up && sed -i 's/^Version: .*/Version: $PV+up1/' /tmp/up/DEBIAN/control \
      && sed -i 's/^PACKAGE_VERSION=.*/PACKAGE_VERSION=\"$KMV1\"/' /tmp/up/opt/$PKG/kmod/dkms.conf \
      && dpkg-deb -b /tmp/up /tmp/awg-up.deb >/dev/null"
@@ -114,7 +113,7 @@ check "apt remove: модуль убран из DKMS" srv "! dkms status -m awg-
 check "apt remove: исходники в /usr/src убраны" srv "! ls /usr/src | grep -q awg-manager-amneziawg"
 check "apt remove: dkms и заголовки остались" srv "dpkg-query -W -f='\${Status}' dkms | grep -q 'install ok installed'"
 out=$(srv "env $HOOK DEBIAN_FRONTEND=noninteractive apt-get install -y -q /tmp/awg-up.deb 2>&1")
-check "установка с данными: модуль собран заново без apt" bash -c "docker exec vpnm-server dkms status -m awg-manager-amneziawg -k $KV | grep -q installed" _
+check "установка с данными: модуль собран заново без apt" bash -c "docker exec vpnt-server dkms status -m awg-manager-amneziawg -k $KV | grep -q installed" _
 eq "$(srv "systemctl is-active $PKG@$IFACE.service")" active "служба поднята"
 out=$(srv "DEBIAN_FRONTEND=noninteractive apt-get remove -y -q $PKG 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -q /tmp/awg-up.deb 2>&1")
 check "без хуков (как в контейнере на самом деле): подсказка вернуть модуль" has "$out" "Вернуть модуль: awg-manager engine kernel"
@@ -125,11 +124,11 @@ section "Переключение на userspace убирает модуль"
 srv "env $HOOK $PKG engine kernel -y >/dev/null 2>&1"
 out=$(srv "env VPNM_KMOD_KERNEL=$KV $PKG engine userspace -y 2>&1"); rc=$?
 eq "$rc" 0 "engine userspace"
-check "модуль удалён, подсказка про оставленные пакеты" bash -c "grep -q 'Модуль ядра удалён' <<< \"\$1\" && grep -q 'apt purge dkms' <<< \"\$1\" && ! docker exec vpnm-server dkms status -m awg-manager-amneziawg | grep -q ." _ "$out"
+check "модуль удалён, подсказка про оставленные пакеты" bash -c "grep -q 'Модуль ядра удалён' <<< \"\$1\" && grep -q 'apt purge dkms' <<< \"\$1\" && ! docker exec vpnt-server dkms status -m awg-manager-amneziawg | grep -q ." _ "$out"
 eq "$(srv "grep ^engine= $ROOT/etc/server")" "engine=userspace" "выбор записан: userspace"
 out=$(srv "$PKG engine nosuch -y 2>&1"); eq "$?" 2 "неизвестный движок: код 2"
-out=$(printf 'n\n' | docker exec -i vpnm-server bash -c "env $HOOK $PKG engine kernel 2>&1"); rc=$?
-check "без -y спрашивает и при «n» ничего не меняет" bash -c "(( $rc == 0 )) && grep -q 'Отменено\|Отмена' <<< \"\$1\" && docker exec vpnm-server grep -qx engine=userspace $ROOT/etc/server" _ "$out"
+out=$(printf 'n\n' | docker exec -i vpnt-server bash -c "env $HOOK $PKG engine kernel 2>&1"); rc=$?
+check "без -y спрашивает и при «n» ничего не меняет" bash -c "(( $rc == 0 )) && grep -q 'Отменено\|Отмена' <<< \"\$1\" && docker exec vpnt-server grep -qx engine=userspace $ROOT/etc/server" _ "$out"
 
 # ======================================================================
 section "purge с собранным модулем"

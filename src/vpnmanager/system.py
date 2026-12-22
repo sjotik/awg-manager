@@ -1,17 +1,24 @@
-"""Обращения к системе: ключи, применение конфига, служба, ufw, сеть."""
+"""System calls: keys, applying the config, units, ufw, network."""
 
 import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import urllib.request
 
 from . import ui
 from .util import Fail, run, run_ok
 
+PUBLIC_IP_URL = "https://api.ipify.org"
+PUBLIC_IP_TIMEOUT = 5
+BUILD_MIN_RAM_KB = 1_000_000        # less RAM and no swap: add a temporary swap file for the build
+BUILD_SWAP_SIZE = "1G"
+BUILD_SWAP_FILE = "/swapfile-awg-build"
 
-# ---------- ключи ----------
+
+# ---------- keys ----------
 def genkey(ctx) -> str:
     return run([ctx.proto.tool, "genkey"], env=ctx.proto.env()).strip()
 
@@ -20,13 +27,13 @@ def pubkey(ctx, priv) -> str:
     return run([ctx.proto.tool, "pubkey"], input=priv + "\n", env=ctx.proto.env()).strip()
 
 
-# ---------- интерфейс ----------
+# ---------- interface ----------
 def iface_up(name) -> bool:
     return run_ok(["ip", "link", "show", name])
 
 
 def apply_conf(ctx):
-    """Применяет конфиг к работающему интерфейсу без разрыва соединений (strip + syncconf)."""
+    """Apply the config to the running interface without dropping connections (strip + syncconf)."""
     p = ctx.proto
     if not iface_up(ctx.iface):
         ui.warn("iface_down", ctx.iface)
@@ -40,18 +47,22 @@ def apply_conf(ctx):
     run([p.tool, "syncconf", ctx.iface, "/dev/stdin"], input=stripped, env=p.env())
 
 
-def dump(ctx) -> dict:
-    """Состояние пиров своего интерфейса: {pubkey: {'handshake', 'rx', 'tx', 'endpoint'}}."""
+def dump(ctx, iface=None) -> dict:
+    """Peers of our (or the given) interface: {pubkey: {'handshake', 'rx', 'tx', 'endpoint'}}."""
     p = ctx.proto
-    test_file = os.environ.get("VPNM_DUMP_FILE")    # только для тестов: заданные счётчики
+    test_file = os.environ.get("VPNM_DUMP_FILE")    # tests only: given counters
     try:
-        out = open(test_file).read() if test_file else run([p.tool, "show", ctx.iface, "dump"], env=p.env())
+        if test_file:
+            with open(test_file) as f:
+                out = f.read()
+        else:
+            out = run([p.tool, "show", iface or ctx.iface, "dump"], env=p.env())
     except (subprocess.CalledProcessError, FileNotFoundError):
         return {}
     peers = {}
-    for i, line in enumerate(out.splitlines()):
+    for line in out.splitlines()[1:]:       # line 1 is the interface (holds the private key)
         f = line.split("\t")
-        if i == 0 or len(f) != 8:      # первая строка — интерфейс (у awg в ней приватный ключ)
+        if len(f) != 8:
             continue
         try:
             peers[f[0]] = {"endpoint": f[2], "handshake": int(f[4]), "rx": int(f[5]), "tx": int(f[6])}
@@ -60,7 +71,7 @@ def dump(ctx) -> dict:
     return peers
 
 
-# ---------- служба ----------
+# ---------- units ----------
 def systemctl(*args, check=True):
     return run(["systemctl", *args], check=check)
 
@@ -75,16 +86,16 @@ def unit_enabled(unit) -> bool:
 
 # ---------- ufw ----------
 def ufw_present() -> bool:
-    return run_ok(["sh", "-c", "command -v ufw"])
+    return bool(shutil.which("ufw"))
 
 
 def manages_firewall(server: dict) -> bool:
-    """У подхваченной установки свои правила NAT и фаервола — менеджер их не трогает."""
+    """An imported install keeps its own NAT and firewall rules; the manager leaves them alone."""
     return server.get("managed_firewall", "yes") != "no"
 
 
 def ufw_add(ctx, port, wan, quiet=False):
-    """Правила порта и пересылки. quiet — из postinst: без сообщений, ошибки ufw не прерывают установку."""
+    """Port and forwarding rules. quiet (postinst): no messages, ufw errors do not abort the install."""
     if not ufw_present():
         if not quiet:
             ui.say("ufw_missing")
@@ -107,7 +118,7 @@ def ufw_drop(ctx, port, wan):
         run(["ufw", "--force", "route", "delete", "allow", "in", "on", ctx.iface, "out", "on", wan], check=False)
 
 
-# ---------- сеть ----------
+# ---------- network ----------
 def default_wan():
     out = run(["ip", "-o", "-4", "route", "show", "to", "default"], check=False)
     m = re.search(r"\bdev (\S+)", out)
@@ -121,17 +132,17 @@ def interfaces(exclude=()):
 
 
 def udp_port_owner(port) -> str:
-    """Кто слушает UDP-порт: строка из ss или пусто."""
+    """Who listens on the UDP port: the ss line, or ""."""
     return run(["ss", "-Hulpn", f"sport = :{port}"], check=False).strip()
 
 
 def public_ip() -> str:
     try:
-        with urllib.request.urlopen("https://api.ipify.org", timeout=5) as r:
+        with urllib.request.urlopen(PUBLIC_IP_URL, timeout=PUBLIC_IP_TIMEOUT) as r:
             ip = r.read().decode().strip()
             if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
                 return ip
-    except Exception:
+    except Exception:  # noqa: BLE001 - any failure falls back to the WAN address
         pass
     wan = default_wan()
     out = run(["ip", "-o", "-4", "addr", "show", "dev", wan], check=False) if wan else ""
@@ -140,24 +151,25 @@ def public_ip() -> str:
 
 
 def qr(text):
-    if not run_ok(["sh", "-c", "command -v qrencode"]):
+    if not shutil.which("qrencode"):
         return
     print(run(["qrencode", "-t", "ansiutf8"], input=text), end="")
 
 
 @contextlib.contextmanager
 def temp_swap():
-    """Временный swap на 1 ГБ на время сборки, если памяти меньше 1 ГБ и swap нет."""
+    """Temporary swap file for a build when RAM is low and there is no swap."""
     swap = None
     try:
-        mem_kb = int(open("/proc/meminfo").read().split("MemTotal:")[1].split()[0])
-        if mem_kb < 1000000 and not run(["swapon", "--show", "--noheadings"], check=False).strip():
+        with open("/proc/meminfo") as f:
+            mem_kb = int(f.read().split("MemTotal:")[1].split()[0])
+        if mem_kb < BUILD_MIN_RAM_KB and not run(["swapon", "--show", "--noheadings"], check=False).strip():
             ui.say("temp_swap")
-            swap = "/swapfile-awg-build"
-            ok = (subprocess.run(["fallocate", "-l", "1G", swap]).returncode == 0
+            swap = BUILD_SWAP_FILE
+            ok = (run_ok(["fallocate", "-l", BUILD_SWAP_SIZE, swap])
                   and os.chmod(swap, 0o600) is None
-                  and subprocess.run(["mkswap", "-q", swap], capture_output=True).returncode == 0
-                  and subprocess.run(["swapon", swap], capture_output=True).returncode == 0)
+                  and run_ok(["mkswap", "-q", swap])
+                  and run_ok(["swapon", swap]))
             if not ok:
                 ui.warn("swap_failed")
     except (OSError, IndexError, ValueError):
@@ -166,7 +178,7 @@ def temp_swap():
         yield
     finally:
         if swap:
-            subprocess.run(["swapoff", swap], capture_output=True)
+            run_ok(["swapoff", swap])
             if os.path.exists(swap):
                 os.unlink(swap)
 

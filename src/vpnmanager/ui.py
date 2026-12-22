@@ -1,19 +1,17 @@
-"""Ввод и вывод: сообщения, вопросы (0 — выход, Enter/b — назад), таблицы, JSON, единицы."""
+"""Input and output: messages, questions (0 = exit, Enter/b = back), tables, JSON, units."""
 
 import json
 import sys
 
 from . import JSON_SCHEMA
 from .i18n import t
-from .util import Back, Quit
+from .util import Back, Fail, Quit
 
 _state = {"json": False, "yes": False, "check": False}
 
 
 def set_mode(json_mode=False, yes=False, check=False):
-    _state["json"] = json_mode
-    _state["yes"] = yes
-    _state["check"] = check
+    _state.update(json=json_mode, yes=yes, check=check)
 
 
 def json_mode() -> bool:
@@ -25,12 +23,12 @@ def yes_mode() -> bool:
 
 
 def check_mode() -> bool:
-    """--check: проверить аргументы и будущие правила nft, ничего не меняя (как nginx -t)."""
+    """--check: validate arguments and future nft rules without changing anything (like nginx -t)."""
     return _state["check"]
 
 
 def check_report(nft):
-    """Итог --check. nft: ok — правила проверены nft -c; none — таблица каскада не нужна; skipped — не затронута."""
+    """--check result. nft: ok = checked with nft -c; none = no cascade table needed; skipped = not affected."""
     if _state["json"]:
         emit_json({"ok": True, "check": True, "nft": nft})
     else:
@@ -38,7 +36,7 @@ def check_report(nft):
 
 
 def say(key, *args):
-    """Сообщение пользователю. В режиме --json сообщения идут в stderr, чтобы stdout оставался JSON."""
+    """Message to the user; with --json it goes to stderr so stdout stays JSON."""
     print(t(key, *args), file=sys.stderr if _state["json"] else sys.stdout, flush=True)
 
 
@@ -51,9 +49,7 @@ def error_text(key, *args) -> str:
 
 
 def emit_json(obj):
-    out = {"schema": JSON_SCHEMA}
-    out.update(obj)
-    print(json.dumps(out, ensure_ascii=False, indent=2))
+    print(json.dumps({"schema": JSON_SCHEMA, **obj}, ensure_ascii=False, indent=2))
 
 
 def interactive() -> bool:
@@ -61,12 +57,7 @@ def interactive() -> bool:
 
 
 def read_line(prompt):
-    """Строка как есть; None — конец ввода."""
-    return _read(prompt)
-
-
-def _read(prompt):
-    """Строка ввода; конец ввода — None. Подсказку печатаем сами только в терминале."""
+    """One input line, None at end of input; the prompt is shown only on a terminal."""
     try:
         if interactive():
             return input(prompt)
@@ -77,10 +68,8 @@ def _read(prompt):
 
 
 def ask(prompt, default=""):
-    """Вопрос. Ответ 0 — выход (Quit). Пустой ответ или конец ввода — значение по умолчанию."""
-    p = f"{prompt} [{default}]: " if default else f"{prompt}: "
-    ans = _read(p)
-    ans = (ans or "").strip()
+    """Question; 0 raises Quit, empty answer or end of input gives the default."""
+    ans = (read_line(f"{prompt} [{default}]: " if default else f"{prompt}: ") or "").strip()
     if ans == "0":
         raise Quit()
     return ans or default
@@ -89,9 +78,7 @@ def ask(prompt, default=""):
 def ask_yes_no(prompt, default=False) -> bool:
     if _state["yes"]:
         return True
-    hint = t("yes_no") if default else t("no_yes")
-    ans = _read(f"{prompt} [{hint}]: ")
-    ans = (ans or "").strip()
+    ans = (read_line(f"{prompt} [{t('yes_no') if default else t('no_yes')}]: ") or "").strip()
     if ans == "0":
         raise Quit()
     if not ans:
@@ -100,26 +87,25 @@ def ask_yes_no(prompt, default=False) -> bool:
 
 
 def retry(key, *args):
-    """Неверный ответ: в терминале — переспросить (вернуть управление), иначе — ошибка."""
-    from .util import Fail
+    """Bad answer: on a terminal say so and let the caller ask again, otherwise fail."""
     if not interactive():
         raise Fail(key, *args)
     say(key, *args)
 
 
 def pause() -> bool:
-    """Enter — продолжить (True), 0 или конец ввода — выход (False)."""
-    ans = _read(t("press_enter"))
+    """Enter continues (True); 0 or end of input exits (False)."""
+    ans = read_line(t("press_enter"))
     return ans is not None and ans.strip() != "0"
 
 
 def pick(items, label_fn, prompt="q_client_number"):
-    """Выбор из списка по номеру. Возвращает элемент; b/Enter/конец ввода — Back; 0 — Quit."""
+    """Pick a list item by number; b/Enter/end of input raise Back, 0 raises Quit."""
     while True:
         for i, it in enumerate(items, 1):
             print(f"{i}. {label_fn(it)}")
         print(t("list_nav"))
-        ans = _read(t(prompt) + ": ")
+        ans = read_line(t(prompt) + ": ")
         if ans is None:
             raise Back()
         ans = ans.strip()
@@ -133,22 +119,16 @@ def pick(items, label_fn, prompt="q_client_number"):
 
 
 def table(header, rows, total=None, right=()):
-    """Таблица с чертой под шапкой и, если есть итог, над ним. right — номера колонок, выровненных вправо."""
-    allrows = [header] + rows + ([total] if total else [])
+    """Table with a rule under the header and above the total; right = indexes of right-aligned columns."""
+    allrows = [header, *rows, *([total] if total else [])]
     widths = [max(len(str(r[i])) for r in allrows) for i in range(len(header))]
 
     def fmt(r):
-        cells = []
-        for i, c in enumerate(r):
-            c = str(c)
-            cells.append(c.rjust(widths[i]) if i in right else c.ljust(widths[i]))
-        return "  ".join(cells).rstrip()
+        return "  ".join(str(c).rjust(w) if i in right else str(c).ljust(w)
+                         for i, (c, w) in enumerate(zip(r, widths, strict=False))).rstrip()
 
-    lines = [fmt(header)]
-    width = max(len(fmt(r)) for r in allrows)
-    sep = "-" * width
-    lines.append(sep)
-    lines += [fmt(r) for r in rows]
+    sep = "-" * max(len(fmt(r)) for r in allrows)
+    lines = [fmt(header), sep, *(fmt(r) for r in rows)]
     if total:
         lines += [sep, fmt(total)]
     print("\n".join(lines))
@@ -164,10 +144,7 @@ def fmt_bytes(b) -> str:
 
 def ago(seconds) -> str:
     s = int(seconds)
-    if s < 60:
-        return t("ago_s", s)
-    if s < 3600:
-        return t("ago_m", s // 60)
-    if s < 86400:
-        return t("ago_h", s // 3600)
+    for key, unit, limit in (("ago_s", 1, 60), ("ago_m", 60, 3600), ("ago_h", 3600, 86400)):
+        if s < limit:
+            return t(key, s // unit)
     return t("ago_d", s // 86400)

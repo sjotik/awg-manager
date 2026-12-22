@@ -1,7 +1,7 @@
 <script setup>
-// Фон как в утверждённом макете: «Аврора» — четыре больших размытых пятна медленно переливаются (canvas);
-// на странице входа поверх — «Созвездие»: плывущие точки, близкие соединены линиями, курсор притягивает связи.
-// Анимация останавливается, когда вкладка скрыта, при «уменьшить движение» и при паузе (класс paused).
+// Background: "aurora", four large blurred blobs slowly shifting (canvas); on the login page a
+// "constellation" on top: drifting dots, near ones linked, the cursor attracts links.
+// Animation stops when the tab is hidden, with reduced motion, and when paused (class paused).
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 
 const props = defineProps({ stars: Boolean })
@@ -68,7 +68,7 @@ onMounted(() => {
   blobs = [0, 1, 2, 3].map((k) => ({ k, r: rnd(0.35, 0.55), sx: rnd(0.00006, 0.00012), sy: rnd(0.00005, 0.0001), ph: rnd(0, 6) }))
   resize()
   addEventListener('resize', resize); addEventListener('mousemove', move); document.addEventListener('mouseleave', out)
-  mo = new MutationObserver(redraw)           // смена темы — перерисовать сразу, даже если анимация на паузе
+  mo = new MutationObserver(redraw)           // theme change: redraw at once, even when paused
   mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
   raf = requestAnimationFrame(loop)
 })

@@ -10,7 +10,7 @@ const password = ref('')
 const error = ref('')
 const busy = ref(false)
 const password2 = ref('')
-// первый вход: логин и пароль задаёт пользователь (пароль от 6 символов, с повтором)
+// first visit: the user sets login and password (minimum length from the server, typed twice)
 const problem = computed(() => !session.setup ? ''
   : user.value && !userOk(user.value) ? t('badUser', limits.user_min, limits.user_max)
   : password.value && !passwordOk(password.value) ? t('weakN', limits.password_min, limits.password_max)
@@ -78,7 +78,7 @@ async function submit() {
 .login h1 { font-size: 24px; margin: 6px 0 0; }
 .login .input { height: 44px; font-size: 15px; }
 .login-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
-/* как на эмблеме: «awg» — цветом текста, «-manager» — сиреневым */
+/* as in the logo: "awg" in text color, "-manager" in lilac */
 .wordmark { font-size: 26px; font-weight: 500; letter-spacing: -.01em; line-height: 1; white-space: nowrap; }
 .wordmark em { font-style: normal; color: #8f9ee6; }
 :root:not(.dark) .wordmark em { color: #6676d6; }

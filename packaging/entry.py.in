@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# @PKG@ — точка входа
+# @PKG@ entry point
 import sys
 
 sys.path.insert(0, "@ROOT@/lib")

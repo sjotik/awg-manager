@@ -1,24 +1,24 @@
-"""Команда web: включение и настройка веб-панели (только из терминала, от root).
+"""Command web: enable and configure the web panel (terminal only, as root).
 
-  web                        состояние: режим, адрес для входа, логин, сертификат
-  web off                    выключить панель
-  web local [--port N]       только 127.0.0.1: вход через SSH-туннель
-  web public [--port N] [--cert F --key F] [--host ИМЯ]   доступ из интернета, только HTTPS
-  web login [--user ИМЯ]     сменить логин и пароль (все входы в панель завершаются)
-  web path                   новый секретный путь
-  web allow [add|remove|set АДРЕС…|clear]   с каких IP и подсетей открывается панель (пусто — с любых)
-  web local|public … --trial С   пробная смена из панели: не подтвердили (web confirm) за С секунд — откат
+  web                        state: mode, login address, user, certificate
+  web off                    disable the panel
+  web local [--port N]       127.0.0.1 only: access through an SSH tunnel
+  web public [--port N] [--cert F --key F] [--host NAME]   internet access, HTTPS only
+  web login [--user NAME]    change login and password (ends all panel sessions)
+  web path                   new secret path
+  web allow [add|remove|set ADDRESS…|clear]   addresses and subnets allowed to open the panel (empty = any)
+  web local|public … --trial S   trial change from the panel: rolled back unless confirmed (web confirm) in S s
 
-Список IP (allow в web.conf) панель перечитывает сама, без перезапуска; соединение с другого адреса
-сбрасывается до TLS. 127.0.0.1 и ::1 разрешены всегда — вход через SSH-туннель не отрезать.
+The panel re-reads the allow list (web.conf) itself; other addresses are dropped before TLS. Loopback is always
+allowed so the SSH tunnel keeps working.
 
-Раскладка: panel/ (root:<пакет>-web 0750) — web.conf (0640, панель только читает), tls/ (root 0700:
-самоподписанный сертификат), state/ (<пакет>-web 0700: auth.json, device.key — пишет и панель).
-Сертификат и ключ root копирует в panel/cert (root:<пакет>-web 0640): исходные файлы (certbot, свои) панель
-читать не может. certbot при продлении вызывает web renew — копия обновляется, панель перезапускается.
-(LoadCredential systemd не подходит: в контейнерах — LXC, OpenVZ, Docker — он не работает.)
-Сертификат: свой (--cert/--key), уже выпущенный certbot (/etc/letsencrypt/live) или самоподписанный через
-openssl. Ничего не ставится, если нужная программа уже есть.
+Layout: panel/ (root:<package>-web 0750): web.conf (0640, read-only for the panel), tls/ (root 0700,
+self-signed cert), state/ (<package>-web 0700: auth.json, device.key, also written by the panel).
+Root copies cert and key to panel/cert (root:<package>-web 0640) since the panel cannot read the sources
+(certbot, own files); certbot calls web renew on renewal to refresh the copy and restart the panel.
+(systemd LoadCredential does not work in LXC, OpenVZ and Docker containers.)
+Certificate: own (--cert/--key), an existing certbot one (/etc/letsencrypt/live) or self-signed via openssl;
+nothing is installed if the program is already there.
 """
 
 import getpass
@@ -33,16 +33,21 @@ import shutil
 import ssl
 import time
 
-from . import firewall, system, ui, web
+from . import firewall, helper, limits, system, ui, web
 from .i18n import t
-from .util import Fail, read_kv, write_kv
-from . import limits
+from .util import EXIT_USAGE, Fail, read_kv, write_kv
 
 LE_LIVE = "/etc/letsencrypt/live"
+SECRET_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+CERT_DAYS = "3650"
+APPLY_DELAY = 2                     # seconds before a deferred panel restart (the reply must go out first)
+START_CHECK = 1.5                   # seconds for a failing unit to exit after restart
+USER_SUFFIX_BYTES = 3               # default user name admin-<hex>
+MODES = ("local", "public")
 
 
 def lock_path(ctx) -> str:
-    """Замок команд панели: одна смена настроек за раз (каталог /run есть всегда)."""
+    """Lock of panel commands: one settings change at a time (/run always exists)."""
     return f"/run/{ctx.proto.package}.lock"
 
 
@@ -75,9 +80,8 @@ def hook_path(ctx) -> str:
 
 
 def new_secret() -> str:
-    """Секретный путь: 22 буквы и цифры (≈131 бит), без «-» и «_» — удобно копировать."""
-    abc = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
-    return "".join(secrets.choice(abc) for _ in range(limits.SECRET_PATH_LEN))
+    """Secret path of letters and digits without look-alikes, "-" or "_": easy to copy."""
+    return "".join(secrets.choice(SECRET_ALPHABET) for _ in range(limits.SECRET_PATH_LEN))
 
 
 def conf(ctx) -> dict:
@@ -85,7 +89,7 @@ def conf(ctx) -> dict:
 
 
 def prev_path(ctx) -> str:
-    """Настройки до пробной смены из панели (откат по таймеру)."""
+    """Settings before a trial change from the panel (restored by the timer)."""
     return os.path.join(web.panel_dir(ctx), "web.conf.prev")
 
 
@@ -94,10 +98,14 @@ def rollback_unit(ctx) -> str:
 
 
 def enabled(ctx) -> bool:
-    return conf(ctx).get("mode") in ("local", "public")
+    return conf(ctx).get("mode") in MODES
 
 
-# ---------- пользователь и каталоги ----------
+def _default_user() -> str:
+    return "admin-" + secrets.token_hex(USER_SUFFIX_BYTES)
+
+
+# ---------- user and directories ----------
 def ensure_user(ctx):
     name = user_name(ctx)
     try:
@@ -124,31 +132,31 @@ def ensure_dirs(ctx):
 def save_conf(ctx, c: dict):
     _, gid = ensure_dirs(ctx)
     path = web.conf_path(ctx)
-    write_kv(path, c, "# веб-панель: меняется командой web, не вручную\n")
+    write_kv(path, c, "# web panel: changed by the web command, not by hand\n")
     os.chown(path, 0, gid)
     os.chmod(path, 0o640)
 
 
-# ---------- логин и пароль ----------
-def set_login(ctx, user=None, password=None, quiet=False) -> tuple:
-    """Записать логин и пароль. Пароль не задан — придумывается. Возвращает (логин, пароль|None если задан)."""
+# ---------- login and password ----------
+def set_login(ctx, user=None, password=None) -> tuple:
+    """Write login and password (generated if not given). → (user, generated password or None)."""
     uid, gid = ensure_dirs(ctx)
     old = web.read_auth(ctx) or {}
-    user = user or old.get("user") or "admin-" + secrets.token_hex(3)
+    user = user or old.get("user") or _default_user()
     if not web.USER.fullmatch(user):
-        raise Fail("web_bad_user", user, code=2)
+        raise Fail("web_bad_user", user, code=EXIT_USAGE)
     generated = password is None
     if generated:
         password = secrets.token_urlsafe(limits.GENERATED_PASSWORD_BYTES)
     elif not limits.PASSWORD_MIN <= len(password) <= limits.PASSWORD_MAX:
-        raise Fail("web_weak_password", limits.PASSWORD_MIN, limits.PASSWORD_MAX, code=2)
+        raise Fail("web_weak_password", limits.PASSWORD_MIN, limits.PASSWORD_MAX, code=EXIT_USAGE)
     web.write_auth(ctx, web.make_auth(user, password))
     os.chown(web.auth_path(ctx), uid, gid)
     return user, password if generated else None
 
 
 def reset_login(ctx):
-    """Забыть логин и пароль: панель снова попросит задать их при первом входе. Все входы завершаются."""
+    """Forget login and password: the panel asks for new ones on the next visit; all sessions end."""
     try:
         os.unlink(web.auth_path(ctx))
     except FileNotFoundError:
@@ -163,11 +171,11 @@ def login_cmd(ctx, user=None):
     old = (web.read_auth(ctx) or {}).get("user")
     password = None
     if ui.interactive() and not ui.yes_mode() and not ui.json_mode():
-        user = user or ui.ask(t("q_web_user"), old or "admin-" + secrets.token_hex(3))
+        user = user or ui.ask(t("q_web_user"), old or _default_user())
         while True:
             p1 = getpass.getpass(t("q_web_password", limits.PASSWORD_MIN))
             if not p1:
-                break                           # пустой — придумать
+                break                           # empty: generate one
             if len(p1) < limits.PASSWORD_MIN:
                 ui.say("web_weak_password", limits.PASSWORD_MIN, limits.PASSWORD_MAX)
                 continue
@@ -187,7 +195,7 @@ def login_cmd(ctx, user=None):
         ui.say("web_sessions_dropped")
 
 
-# ---------- порт ----------
+# ---------- port ----------
 def tcp_port_busy(port) -> bool:
     return bool(system.run(["ss", "-Hltn", f"sport = :{port}"], check=False).strip())
 
@@ -198,11 +206,11 @@ def pick_port(ctx, wanted=None, current=None) -> int:
                 and (str(p) == str(current) or not tcp_port_busy(int(p))))
     if wanted is not None:
         if not ok(str(wanted)):
-            raise Fail("web_bad_port", wanted, limits.PORT_MIN, limits.PORT_MAX, code=2)
+            raise Fail("web_bad_port", wanted, limits.PORT_MIN, limits.PORT_MAX, code=EXIT_USAGE)
         return int(wanted)
     std = str(limits.PANEL_PORT_DEFAULT)
     default = str(current) if current else (std if ok(std) else None)
-    while default is None:                      # порт по умолчанию занят — свободный случайный
+    while default is None:                      # default port busy: a free random one
         cand = limits.random_port()
         if ok(cand):
             default = cand
@@ -215,9 +223,9 @@ def pick_port(ctx, wanted=None, current=None) -> int:
         ui.retry("web_bad_port", ans, limits.PORT_MIN, limits.PORT_MAX)
 
 
-# ---------- сертификат ----------
+# ---------- certificate ----------
 def certbot_certs() -> list:
-    """Имена сертификатов, уже выпущенных certbot: [(имя, fullchain, privkey)]."""
+    """Certificates already issued by certbot: [(name, fullchain, privkey)]."""
     out = []
     for d in sorted(glob.glob(os.path.join(LE_LIVE, "*"))):
         fc, pk = os.path.join(d, "fullchain.pem"), os.path.join(d, "privkey.pem")
@@ -231,11 +239,11 @@ def _check_pair(cert, key):
         sc = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         sc.load_cert_chain(cert, key)
     except (OSError, ssl.SSLError) as e:
-        raise Fail("web_bad_cert", cert, str(e), code=2) from None
+        raise Fail("web_bad_cert", cert, str(e), code=EXIT_USAGE) from None
 
 
 def self_signed(ctx, host) -> tuple:
-    """Самоподписанный сертификат на 10 лет. openssl ставится, только если его нет."""
+    """Self-signed certificate for CERT_DAYS; openssl is installed only if missing."""
     if not shutil.which("openssl"):
         ui.say("installing_pkg", "openssl")
         system.apt_install("openssl")
@@ -243,7 +251,7 @@ def self_signed(ctx, host) -> tuple:
     cert, key = os.path.join(d, "cert.pem"), os.path.join(d, "key.pem")
     san = f"IP:{host}" if re.fullmatch(r"[0-9.]+|[0-9a-fA-F:]+", host) else f"DNS:{host}"
     system.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
-                "-days", "3650", "-subj", f"/CN={host}", "-addext", f"subjectAltName={san}",
+                "-days", CERT_DAYS, "-subj", f"/CN={host}", "-addext", f"subjectAltName={san}",
                 "-keyout", key, "-out", cert])
     os.chmod(key, 0o600)
     os.chmod(cert, 0o644)
@@ -262,10 +270,10 @@ def fingerprint(cert) -> str:
 
 
 def choose_cert(ctx, host, cert=None, key=None) -> dict:
-    """Источник сертификата: свой, certbot или самоподписанный. Возвращает поля для web.conf."""
+    """Certificate source: own, certbot or self-signed. → web.conf fields."""
     if cert or key:
         if not (cert and key):
-            raise Fail("web_cert_pair", code=2)
+            raise Fail("web_cert_pair", code=EXIT_USAGE)
         cert, key = os.path.realpath(cert), os.path.realpath(key)
         _check_pair(cert, key)
         return {"cert_src": "files", "cert": cert, "key": key}
@@ -296,9 +304,9 @@ def choose_cert(ctx, host, cert=None, key=None) -> dict:
 
 
 def install_cert(ctx, c: dict):
-    """Копия сертификата и ключа для панели (root:<пакет>-web 0640); без TLS — копия удаляется."""
+    """Copy cert and key for the panel (root:<package>-web 0640); removed without TLS."""
     d = served_dir(ctx)
-    shutil.rmtree(dropin_dir(ctx), ignore_errors=True)          # прежний способ (LoadCredential)
+    shutil.rmtree(dropin_dir(ctx), ignore_errors=True)          # the old way (LoadCredential)
     if c.get("tls") != "on":
         shutil.rmtree(d, ignore_errors=True)
     else:
@@ -317,16 +325,17 @@ def install_cert(ctx, c: dict):
             os.chmod(tmp, 0o640)
             os.replace(tmp, dst)
     hook = hook_path(ctx)
-    if c.get("tls") == "on" and c.get("cert_src") == "certbot" and os.path.isdir(os.path.dirname(os.path.dirname(hook))):
-        os.makedirs(os.path.dirname(hook), exist_ok=True)
-        with open(hook, "w") as fh:     # certbot обновил сертификат — панель перечитает его
+    hooks = os.path.dirname(hook)
+    if c.get("tls") == "on" and c.get("cert_src") == "certbot" and os.path.isdir(os.path.dirname(hooks)):
+        os.makedirs(hooks, exist_ok=True)
+        with open(hook, "w") as fh:     # certbot renewed the cert: the panel reloads it
             fh.write(f"#!/bin/sh\n/opt/{ctx.proto.package}/bin/{ctx.proto.package} web renew\n")
         os.chmod(hook, 0o755)
     elif os.path.exists(hook):
         os.unlink(hook)
 
 
-# ---------- фаервол ----------
+# ---------- firewall ----------
 def open_port(ctx, port):
     m = firewall.manager()
     if m == "ufw":
@@ -344,10 +353,10 @@ def close_port(ctx, port):
         firewall._firewalld(["--remove-port", f"{port}/tcp"])
 
 
-# ---------- включение ----------
+# ---------- enabling ----------
 def url(ctx, c=None) -> str:
     c = c or conf(ctx)
-    if c.get("mode") not in ("local", "public"):
+    if c.get("mode") not in MODES:
         return ""
     host = "127.0.0.1" if c["mode"] == "local" else (c.get("hosts", "").split(",")[0] or "SERVER")
     if ":" in host:
@@ -356,42 +365,41 @@ def url(ctx, c=None) -> str:
 
 
 def apply(ctx, c: dict, defer=False):
-    """Записать настройки и привести службы к ним. Логин и пароль здесь не создаются: их задают при первом входе.
-    defer — перезапустить панель через 2 с отдельным юнитом: команду вызвала сама панель, её ответ должен уйти."""
-    old, created = conf(ctx), None              # created — для совместимости вызовов: всегда None
+    """Write settings and bring the units in line (login is set on the first visit, not here).
+    defer: restart the panel APPLY_DELAY s later from a separate unit, since the panel itself called this."""
+    old = conf(ctx)
     if old.get("mode") == "public" and (c.get("mode") != "public" or old.get("port") != c.get("port")):
         close_port(ctx, old.get("port"))
     save_conf(ctx, c)
     install_cert(ctx, c)
     system.systemctl("daemon-reload", check=False)
-    if c.get("mode") in ("local", "public"):
-        if c["mode"] == "public":
-            open_port(ctx, c["port"])
-        system.systemctl("enable", "--now", socket_unit(ctx), check=False)
-        system.systemctl("enable", unit(ctx), check=False)
-        if defer and shutil.which("systemd-run"):
-            system.run(["systemd-run", "--quiet", "--collect", "--on-active=2", "--timer-property=AccuracySec=100ms",
-                        f"--unit={ctx.proto.package}-web-switch",
-                        "systemctl", "restart", unit(ctx)], check=False)
-            return created
-        system.systemctl("restart", unit(ctx), check=False)
-        time.sleep(1.5)                         # упавшая сразу служба успевает выйти
-        if not system.unit_active(unit(ctx)):
-            raise Fail("service_failed", unit(ctx), unit(ctx))
-    else:
+    if c.get("mode") not in MODES:
         system.systemctl("disable", "--now", unit(ctx), check=False)
         system.systemctl("disable", "--now", socket_unit(ctx), check=False)
-    return created
+        return
+    if c["mode"] == "public":
+        open_port(ctx, c["port"])
+    system.systemctl("enable", "--now", socket_unit(ctx), check=False)
+    system.systemctl("enable", unit(ctx), check=False)
+    if defer and shutil.which("systemd-run"):
+        system.run(["systemd-run", "--quiet", "--collect", f"--on-active={APPLY_DELAY}",
+                    "--timer-property=AccuracySec=100ms", f"--unit={ctx.proto.package}-web-switch",
+                    "systemctl", "restart", unit(ctx)], check=False)
+        return
+    system.systemctl("restart", unit(ctx), check=False)
+    time.sleep(START_CHECK)
+    if not system.unit_active(unit(ctx)):
+        raise Fail("service_failed", unit(ctx), unit(ctx))
 
 
 def enable(ctx, mode, port=None, cert=None, key=None, hosts=(), report=True, trial=None):
     old = conf(ctx)
     if trial is not None:
         if not str(trial).isdigit() or not limits.TRIAL_MIN <= int(trial) <= limits.TRIAL_MAX:
-            raise Fail("web_bad_trial", trial, limits.TRIAL_MIN, limits.TRIAL_MAX, code=2)
-        if old.get("mode") not in ("local", "public"):
-            raise Fail("web_not_set", ctx.prog, code=2)
-        if not hosts and old.get("mode") == "public":   # из панели: имена, заданные --host, сохраняются
+            raise Fail("web_bad_trial", trial, limits.TRIAL_MIN, limits.TRIAL_MAX, code=EXIT_USAGE)
+        if old.get("mode") not in MODES:
+            raise Fail("web_not_set", ctx.prog, code=EXIT_USAGE)
+        if not hosts and old.get("mode") == "public":   # from the panel: keep names set with --host
             hosts = [h for h in old.get("hosts", "").split(",") if h]
     ensure_dirs(ctx)
     c = {"mode": mode, "port": str(pick_port(ctx, port, old.get("port"))),
@@ -414,27 +422,27 @@ def enable(ctx, mode, port=None, cert=None, key=None, hosts=(), report=True, tri
     if trial is not None:
         start_trial(ctx, old, c, int(trial))
         if ui.json_mode():
-            ui.emit_json({"ok": True, "web": {**info(ctx), "url": url(ctx, c)}, "trial_until": int(c["trial_until"])})
-        return None
-    created = apply(ctx, c)
+            ui.emit_json({"ok": True, "web": {**info(ctx), "url": url(ctx, c)},
+                          "trial_until": int(c["trial_until"])})
+        return
+    apply(ctx, c)
     if report:
-        show(ctx, created)
-    return created
+        show(ctx)
 
 
-# ---------- пробная смена из панели: подтвердить или откат ----------
+# ---------- trial change from the panel: confirm or roll back ----------
 def _stop_rollback(ctx):
     system.run(["systemctl", "stop", rollback_unit(ctx) + ".timer", rollback_unit(ctx) + ".service"], check=False)
 
 
 def start_trial(ctx, old, c, seconds):
-    if not os.path.isfile(prev_path(ctx)):      # уже идёт проба — откат к последним подтверждённым
-        write_kv(prev_path(ctx), {k: v for k, v in old.items() if k != "trial_until"}, "# до пробной смены\n")
+    if not os.path.isfile(prev_path(ctx)):      # a trial is running: roll back to the last confirmed state
+        write_kv(prev_path(ctx), {k: v for k, v in old.items() if k != "trial_until"}, "# before a trial change\n")
         os.chmod(prev_path(ctx), 0o600)
     _stop_rollback(ctx)
     until = int(time.time()) + seconds
     c["trial_until"] = str(until)
-    # абсолютное время: таймер «через N секунд» systemd отсчитывает заново после каждого daemon-reload
+    # absolute time: a relative systemd timer restarts counting after every daemon-reload
     at = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(until))
     system.run(["systemd-run", "--quiet", "--collect", f"--on-calendar={at}", "--timer-property=AccuracySec=1s",
                 f"--unit={rollback_unit(ctx)}",
@@ -450,7 +458,7 @@ def confirm(ctx):
         os.unlink(prev_path(ctx))
     if "trial_until" in c:
         c.pop("trial_until")
-        save_conf(ctx, c)                       # панель перечитает сама
+        save_conf(ctx, c)                       # the panel re-reads it
     if ui.json_mode():
         ui.emit_json({"ok": True, "confirmed": had})
     else:
@@ -458,14 +466,14 @@ def confirm(ctx):
 
 
 def rollback(ctx):
-    """Таймер пробной смены сработал: вернуть прежние настройки (список IP — нынешний)."""
+    """Trial timer fired: restore previous settings (keeping the current allow list)."""
     cur = conf(ctx)
     if not os.path.isfile(prev_path(ctx)) or int(cur.get("trial_until", "0") or 0) > time.time():
-        return                                  # нечего откатывать или срок ещё не вышел
+        return                                  # nothing to roll back or not expired yet
     old = read_kv(prev_path(ctx))
     try:
         os.unlink(prev_path(ctx))
-    except FileNotFoundError:                   # откат уже сделал таймер systemd
+    except FileNotFoundError:                   # the systemd timer already rolled back
         return
     if cur.get("allow") is not None:
         old["allow"] = cur["allow"]
@@ -473,7 +481,7 @@ def rollback(ctx):
     ui.say("web_rolled_back")
 
 
-# ---------- с каких адресов открывается панель ----------
+# ---------- addresses allowed to open the panel ----------
 def parse_allow(values) -> list:
     out = []
     for v in values:
@@ -483,7 +491,7 @@ def parse_allow(values) -> list:
             try:
                 net = ipaddress.ip_network(item, strict=False)
             except ValueError:
-                raise Fail("web_bad_allow", item, code=2) from None
+                raise Fail("web_bad_allow", item, code=EXIT_USAGE) from None
             if str(net) not in out:
                 out.append(str(net))
     return out
@@ -492,14 +500,14 @@ def parse_allow(values) -> list:
 def allow_cmd(ctx, args):
     c = conf(ctx)
     if not c:
-        raise Fail("web_not_set", ctx.prog, code=2)
+        raise Fail("web_not_set", ctx.prog, code=EXIT_USAGE)
     sub, vals = (args[0], args[1:]) if args else ("list", [])
     cur = [x for x in c.get("allow", "").split(",") if x]
     if sub == "list":
         pass
     elif sub in ("add", "remove", "set"):
         if not vals and sub != "set":
-            raise Fail("bad_args", f"web allow {sub} ADDRESS…", code=2)
+            raise Fail("bad_args", f"web allow {sub} ADDRESS…", code=EXIT_USAGE)
         new = parse_allow(vals)
         if sub == "set":
             cur = new
@@ -510,9 +518,9 @@ def allow_cmd(ctx, args):
     elif sub == "clear":
         cur = []
     else:
-        raise Fail("bad_args", "web allow [add|remove|set ADDRESS…|clear]", code=2)
+        raise Fail("bad_args", "web allow [add|remove|set ADDRESS…|clear]", code=EXIT_USAGE)
     if len(cur) > limits.ALLOW_MAX:
-        raise Fail("web_allow_many", limits.ALLOW_MAX, code=2)
+        raise Fail("web_allow_many", limits.ALLOW_MAX, code=EXIT_USAGE)
     if sub != "list":
         c["allow"] = ",".join(cur)
         save_conf(ctx, c)
@@ -534,29 +542,31 @@ def disable(ctx):
 def new_path(ctx):
     c = conf(ctx)
     if not c:
-        raise Fail("web_not_set", ctx.prog, code=2)
+        raise Fail("web_not_set", ctx.prog, code=EXIT_USAGE)
     c["path"] = new_secret()
-    apply(ctx, c) if c.get("mode") in ("local", "public") else save_conf(ctx, c)
+    if c.get("mode") in MODES:
+        apply(ctx, c)
+    else:
+        save_conf(ctx, c)
     show(ctx)
 
 
 def info(ctx) -> dict:
     c = conf(ctx)
     auth = web.read_auth(ctx) or {}
-    mode = c.get("mode") if c.get("mode") in ("local", "public") else "off"
+    mode = c.get("mode") if c.get("mode") in MODES else "off"
     fp = fingerprint(c["cert"]) if c.get("tls") == "on" and c.get("cert_src") == "self" else ""
     return {"mode": mode, "url": url(ctx, c), "port": int(c["port"]) if c.get("port", "").isdigit() else None,
-            "user": auth.get("user"), "setup_needed": not auth, "tls": c.get("tls") == "on", "cert": c.get("cert_src"),
+            "user": auth.get("user"), "setup_needed": not auth, "tls": c.get("tls") == "on",
+            "cert": c.get("cert_src"),
             "fingerprint": fp or None, "hosts": [h for h in c.get("hosts", "").split(",") if h],
             "active": system.unit_active(unit(ctx))}
 
 
-def show(ctx, created=None):
+def show(ctx):
     c = conf(ctx)
     info_ = info(ctx)
     mode, fp = info_["mode"], info_["fingerprint"]
-    if created:
-        info_["password"] = created[1]
     if ui.json_mode():
         ui.emit_json({"web": info_})
         return
@@ -566,8 +576,6 @@ def show(ctx, created=None):
     ui.say("web_status", t("web_mode_" + mode), info_["url"], t("running") if info_["active"] else t("stopped"))
     if info_["user"]:
         ui.say("web_user", info_["user"])
-    if created:
-        ui.say("web_password_generated", created[1])
     if not info_["user"]:
         ui.say("web_first_login")
     if mode == "local":
@@ -584,7 +592,7 @@ def command(ctx, a):
         show(ctx)
     elif action == "off":
         disable(ctx)
-    elif action in ("local", "public"):
+    elif action in MODES:
         enable(ctx, action, a.port, a.cert, a.key, a.host or (), trial=a.trial)
     elif action == "login" and getattr(a, "reset", False):
         reset_login(ctx)
@@ -596,18 +604,18 @@ def command(ctx, a):
         allow_cmd(ctx, a.args)
     elif action == "confirm":
         confirm(ctx)
-    elif action == "rollback":                  # таймер пробной смены
+    elif action == "rollback":                  # trial timer
         rollback(ctx)
-    elif action == "renew":                     # certbot deploy hook: сертификат обновлён
+    elif action == "renew":                     # certbot deploy hook: the certificate was renewed
         c = conf(ctx)
         if c.get("tls") == "on":
             install_cert(ctx, c)
             system.systemctl("try-restart", unit(ctx), check=False)
 
 
-# ---------- удаление и обновление пакета ----------
+# ---------- package removal and upgrade ----------
 def remove_units(ctx):
-    """prerm: панель и помощник останавливаются вместе с пакетом, порт закрывается."""
+    """prerm: stop the panel and helper with the package and close the port."""
     c = conf(ctx)
     system.systemctl("disable", "--now", unit(ctx), check=False)
     system.systemctl("disable", "--now", socket_unit(ctx), check=False)
@@ -617,16 +625,17 @@ def remove_units(ctx):
     if os.path.exists(hook_path(ctx)):
         os.unlink(hook_path(ctx))
     shutil.rmtree(dropin_dir(ctx), ignore_errors=True)
-    # /run: сокет помощника (если systemd его не убрал) и каталог фоновых операций панели
+    # /run: the helper socket (if systemd left it), the command lock and the panel job directory
     pkg = ctx.proto.package
-    if os.path.exists(f"/run/{pkg}-helper.sock"):
-        os.unlink(f"/run/{pkg}-helper.sock")
+    for f in (helper.socket_path(pkg), lock_path(ctx)):
+        if os.path.exists(f):
+            os.unlink(f)
     shutil.rmtree(f"/run/{pkg}-helper", ignore_errors=True)
 
 
 def first_install_ask(ctx):
-    """Первая установка пакета: где открывать панель и на каком порту — и сразу включить, показать адрес.
-    Без терминала (apt без вопросов, DEBIAN_FRONTEND=noninteractive) — из интернета на порту по умолчанию."""
+    """First install: ask where to open the panel and on which port, enable it and show the address.
+    Without a terminal (DEBIAN_FRONTEND=noninteractive) it goes public on the default port."""
     asking = ui.interactive() and os.environ.get("DEBIAN_FRONTEND") != "noninteractive"
     mode = "public"
     if asking:
@@ -642,13 +651,13 @@ def first_install_ask(ctx):
     else:
         ui.set_mode(json_mode=False, yes=True, check=False)
     try:
-        enable(ctx, mode)                       # порт спросит pick_port (в терминале), адрес покажет show
+        enable(ctx, mode)                       # pick_port asks for the port, show prints the address
     except Fail as e:
         ui.say("panel_enable_failed", t(e.key, *e.args_))
 
 
 def postinst(ctx):
-    """Первая установка — вопросы и включение; обновление — панель (если включена) перезапускается с новым кодом."""
+    """First install: ask and enable; upgrade: restart an enabled panel with the new code."""
     if not os.path.exists(web.conf_path(ctx)):
         if not os.environ.get(limits.PANEL_DEFER_ENV):
             first_install_ask(ctx)
@@ -659,6 +668,7 @@ def postinst(ctx):
         system.systemctl("enable", "--now", socket_unit(ctx), check=False)
         system.systemctl("enable", unit(ctx), check=False)
         system.systemctl("restart", unit(ctx), check=False)
-        if conf(ctx).get("mode") == "public":
-            open_port(ctx, conf(ctx)["port"])
+        c = conf(ctx)
+        if c.get("mode") == "public":
+            open_port(ctx, c["port"])
 

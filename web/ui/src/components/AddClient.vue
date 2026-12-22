@@ -1,5 +1,5 @@
 <script setup>
-// Новый клиент: имя, при желании IP/DNS/keepalive и маршрут; после создания сразу QR
+// New client: name, optional IP/DNS/keepalive and route; shows the QR right after creation
 import { reactive, ref, computed } from 'vue'
 import { t } from '../i18n.js'
 import { api, session } from '../api.js'
@@ -9,7 +9,7 @@ import Modal from './Modal.vue'
 
 const emit = defineEmits(['close', 'created'])
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$/
-// каскад выключен — новый клиент выходит напрямую (явно: при включении каскада его маршрут не поменяется сам)
+// cascade off: the new client goes direct (explicitly, so enabling the cascade does not change it)
 const f = reactive({ name: '', ip: '', dns: '', keepalive: '', mode: routeChoices.value.cascade ? 'cascade' : 'direct',
   outbound: outbounds.value[0]?.name || '', fallback: 'blocked' })
 const more = ref(false)

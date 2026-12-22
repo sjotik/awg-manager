@@ -1,5 +1,5 @@
 <script setup>
-// Карточка клиента (drawer в A, окно в B): подключение (QR, конфиг), маршрут, трафик, сведения и действия
+// Client card (drawer): connection (QR, config), route, traffic, details and actions
 import { computed, ref, watch } from 'vue'
 import { t, bytes, ago } from '../i18n.js'
 import { api, fileUrl, session } from '../api.js'
@@ -10,7 +10,7 @@ import Icon from './Icon.vue'
 import RouteBadge from './RouteBadge.vue'
 import RouteEditor from './RouteEditor.vue'
 
-const props = defineProps({ client: Object, asModal: Boolean, initialConfig: String })
+const props = defineProps({ client: Object, initialConfig: String })
 const emit = defineEmits(['close', 'renamed'])
 
 const tab = ref('connect')
@@ -67,7 +67,7 @@ const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$/
 </script>
 
 <template>
-  <Modal :drawer="!asModal" :wide="asModal" :title="client.name" @close="close">
+  <Modal drawer :title="client.name" @close="close">
     <template #head>
       <span class="dot" :class="{ ok: client.hs === 'online', ring: client.hs === 'never' }"></span>
       <div class="grow">

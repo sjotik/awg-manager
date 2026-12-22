@@ -1,20 +1,26 @@
-"""Точка входа: разбор команд, меню, коды возврата."""
+"""Entry point: argument parsing, menu, exit codes."""
 
 import argparse
 import os
 import subprocess
 import sys
 
-from . import (JSON_SCHEMA, __version__, balancer, cascade, clients, engine, firewall, i18n, importer, kmod, manage,
-               obstate, outbound, route, setup as setup_mod, system, traffic, ui)
+from . import (JSON_SCHEMA, __version__, balancer, cascade, clients, engine, firewall, i18n, importer, kmod, limits,
+               manage, obstate, outbound, route, system, traffic, ui)
+from . import setup as setup_mod
 from .i18n import t
 from .proto import PROTOS
 from .store import Ctx
 from .util import EXIT_ERR, EXIT_OK, EXIT_USAGE, Back, Fail, Lock, Quit, read_kv
 
+ALIASES = {"rm": "remove", "del": "remove", "ls": "list", "qr": "show"}
+# commands with --check: validate arguments and future nft rules without changes
+CHECK_COMMANDS = "add, remove, rename, route, outbound add|remove, cascade on|off, balancer MODE, config set"
+
+
 def _common_args(sub_level):
-    """Общие ключи можно писать и до команды, и после. У подкоманд умолчание SUPPRESS: иначе подпарсер
-    затёр бы своим False значение, заданное до команды (`--json list`)."""
+    """Common options go before or after the command. Subcommands default to SUPPRESS, otherwise the subparser
+    would overwrite a value given before the command (`--json list`) with False."""
     d = {"default": argparse.SUPPRESS} if sub_level else {}
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", **d)
@@ -52,7 +58,7 @@ def build_parser(proto):
         ob = sub.add_parser("outbound", parents=[common], add_help=False)
         ob.add_argument("action", nargs="?", choices=["add", "remove", "list", "geo", "rename"], default="list")
         ob.add_argument("name", nargs="?")
-        ob.add_argument("arg2", nargs="?")       # geo: код страны; rename: новое имя
+        ob.add_argument("arg2", nargs="?")       # geo: country code; rename: new name
         ob.add_argument("--conf")
         cs = sub.add_parser("cascade", parents=[common], add_help=False)
         cs.add_argument("state", nargs="?", choices=["on", "off"])
@@ -123,21 +129,21 @@ def build_parser(proto):
     rs.add_argument("file")
     rs.add_argument("--trust", action="store_true")
 
-    wb = sub.add_parser("web", parents=[common], add_help=False)      # веб-панель
+    wb = sub.add_parser("web", parents=[common], add_help=False)      # web panel (separate package)
     wb.add_argument("action", nargs="?", choices=["status", "off", "local", "public", "login", "path", "renew",
                                                   "allow", "confirm", "rollback"])
-    wb.add_argument("args", nargs="*")                # allow: add|remove|set|clear и адреса
-    wb.add_argument("--trial")
-    wb.add_argument("--reset", action="store_true")                        # пробная смена из панели: секунд до отката
+    wb.add_argument("args", nargs="*")                # allow: add|remove|set|clear and addresses
+    wb.add_argument("--trial")                        # trial change from the panel: seconds until rollback
+    wb.add_argument("--reset", action="store_true")
     wb.add_argument("--port")
     wb.add_argument("--cert")
     wb.add_argument("--key")
     wb.add_argument("--host", action="append")
     wb.add_argument("--user")
 
-    up = sub.add_parser("update", parents=[common], add_help=False)   # новая версия из релизов проекта
+    up = sub.add_parser("update", parents=[common], add_help=False)   # new version from project releases
     up.add_argument("action", nargs="?", choices=["status", "check", "install", "apply"])
-    up.add_argument("files", nargs="*")               # apply: проверенные пакеты (служба <пакет>-update)
+    up.add_argument("files", nargs="*")               # apply: verified packages (<package>-update unit)
 
     for name in ("restart", "start", "stop", "reload", "help", "status", "_postinst", "_prerm", "_cascade-boot",
                  "_snapshot"):
@@ -151,15 +157,18 @@ def resolve_lang(ctx, a):
 
 
 def help_text(ctx):
-    awg = ctx.proto.bundled_bins
-    cas = ctx.proto.cascade
-    return (t("help").replace("{prog}", ctx.prog).replace("{engine}", t("help_engine") if awg else "")
-            .replace("{engine_cmd}", t("help_engine_cmd") if awg else "")
-            .replace("{add_route}", t("help_add_route") if cas else "")
-            .replace("{outbound}", t("help_outbound") + t("help_cascade") + t("help_balancer") + t("help_route") if cas else ""))
+    awg, cas = ctx.proto.bundled_bins, ctx.proto.cascade
+    parts = {"{engine}": t("help_engine") if awg else "", "{engine_cmd}": t("help_engine_cmd") if awg else "",
+             "{add_route}": t("help_add_route") if cas else "",
+             "{outbound}": "".join(t(k) for k in ("help_outbound", "help_cascade", "help_balancer", "help_route"))
+             if cas else ""}
+    text = t("help").replace("{prog}", ctx.prog)
+    for k, v in parts.items():
+        text = text.replace(k, v)
+    return text
 
 
-# ---------- служба ----------
+# ---------- service ----------
 def restart(ctx):
     ctx.require_configured()
     ui.say("restarting", ctx.unit)
@@ -169,10 +178,10 @@ def restart(ctx):
     ui.say("restarted", ctx.proto.title)
 
 
-# ---------- жизненный цикл пакета ----------
+# ---------- package lifecycle ----------
 def pkg_postinst(ctx):
-    """Установка или обновление пакета. Если сервер уже настроен (данные остались после remove
-    или это обновление) — включить службу и таймер, вернуть правила ufw. VPN при обновлении не трогаем."""
+    """Package install or upgrade. If the server is configured (data kept after remove, or an upgrade), enable
+    the unit and timer and restore ufw rules; a running VPN is not touched on upgrade."""
     system.systemctl("daemon-reload", check=False)
     if not ctx.configured():
         print(t("setup_hint", ctx.prog))
@@ -181,11 +190,11 @@ def pkg_postinst(ctx):
     if ctx.proto.bundled_bins and s.get("engine") == "kernel":
         _postinst_kmod(ctx)
     try:
-        cascade.sync(ctx)                       # до запуска VPN; не встал — VPN не запустится (ExecStartPre)
+        cascade.sync(ctx)                       # before the VPN starts; on failure ExecStartPre stops the VPN
     except Fail as e:
         print(ui.error_text(e.key, *e.args_), file=sys.stderr)
     if ctx.proto.cascade:
-        system.systemctl("try-restart", obstate.unit(ctx), check=False)   # обновление: наблюдатель с новым кодом
+        system.systemctl("try-restart", obstate.unit(ctx), check=False)   # upgrade: watcher with the new code
     system.systemctl("enable", ctx.unit, check=False)
     system.systemctl("enable", ctx.proto.collect_timer, check=False)
     if not system.unit_active(ctx.unit):
@@ -199,9 +208,9 @@ def pkg_postinst(ctx):
 
 
 def _postinst_kmod(ctx):
-    """Модуль ядра при установке пакета: собрать новую версию из обновлённого пакета или вернуть модуль
-    после apt remove. apt здесь недоступен (dpkg держит блокировку) — только dkms и уже стоящие заголовки.
-    Не получилось — служба работает на amneziawg-go, status подскажет, что делать."""
+    """Kernel module on package install: build the new version or bring it back after apt remove. apt is
+    unavailable here (dpkg holds the lock), so only dkms and installed headers are used. On failure the
+    service runs on amneziawg-go and status explains what to do."""
     try:
         if kmod.installed_versions():
             done, err = kmod.upgrade(ctx)
@@ -211,7 +220,7 @@ def _postinst_kmod(ctx):
                 print(t("kmod_upgrade_failed", kmod.bundled_version(ctx), kmod.installed_versions()[0],
                         f"/root/{kmod.DKMS_NAME}-make.log"), file=sys.stderr)
         else:
-            # после apt remove: dkms и заголовки обычно остались — собрать заново без apt
+            # after apt remove dkms and headers usually remain: rebuild without apt
             problems, pkgs = kmod.check(ctx, refresh=False)
             if problems or pkgs:
                 print(t("kmod_postinst_failed", ctx.prog), file=sys.stderr)
@@ -222,14 +231,14 @@ def _postinst_kmod(ctx):
 
 
 def pkg_prerm(ctx):
-    """Удаление пакета (не обновление): остановить службу и таймер, снять правила ufw. Данные остаются."""
+    """Package removal (not upgrade): stop the unit and timer, drop ufw rules; data stays."""
     system.systemctl("disable", "--now", ctx.proto.collect_timer, check=False)
     system.systemctl("disable", "--now", ctx.unit, check=False)
     had_cascade = cascade.active(ctx)
-    if had_cascade:                             # наблюдатель — до outbound'ов: не чинить то, что снимаем
+    if had_cascade:                             # stop the watcher first so it does not heal what we remove
         cascade.stop_units(ctx)
     outbound.stop_all(ctx)
-    if had_cascade:                             # VPN уже остановлен; файлы включённости остаются в данных
+    if had_cascade:                             # the VPN is stopped; flag files stay with the data
         try:
             cascade.teardown(ctx)
         except (Fail, OSError):
@@ -250,8 +259,8 @@ def pkg_prerm(ctx):
 
 
 def uninstall(ctx, a):
-    """Снять сервер и удалить пакет. Вся очистка — в prerm/postrm пакета, поэтому поведение
-    то же, что у apt remove / apt purge. -y не удаляет данные: для этого нужен явный --purge."""
+    """Remove the server and the package. Cleanup lives in prerm/postrm, so this matches apt remove / purge.
+    -y keeps the data: deleting it needs an explicit --purge."""
     status = system.run(["dpkg-query", "-W", "-f=${Status}", ctx.prog], check=False)
     if "install ok installed" not in status:
         raise Fail("uninstall_not_pkg", ctx.prog)
@@ -267,7 +276,7 @@ def uninstall(ctx, a):
     ui.say("uninstalling_purge" if purge else "uninstalling", ctx.prog)
     env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
     p = subprocess.run(["apt-get", "-y", "-q", "purge" if purge else "remove", ctx.prog],
-                       env=env, text=True, capture_output=True)
+                       env=env, text=True, capture_output=True, check=False)
     if p.returncode != 0:
         lock = "lock" in (p.stderr or "").lower()
         last = ((p.stderr or "").strip().splitlines() or [""])[-1]
@@ -276,7 +285,7 @@ def uninstall(ctx, a):
     return EXIT_OK
 
 
-# ---------- меню ----------
+# ---------- menu ----------
 def menu(ctx):
     p = ctx.proto
     while True:
@@ -285,7 +294,7 @@ def menu(ctx):
         for line in t("menu_items"):
             print(line.format(p.title))
         choice = ui.read_line(t("q_choice") + ": ")
-        if choice is None or choice.strip() == "0":    # конец ввода или 0 — выход
+        if choice is None or choice.strip() == "0":    # end of input or 0: exit
             return EXIT_OK
         choice = choice.strip()
         try:
@@ -295,7 +304,7 @@ def menu(ctx):
         except Fail as e:
             print(ui.error_text(e.key, *e.args_), file=sys.stderr)
             went_back = False
-        resolve_lang(ctx, argparse.Namespace(lang=None))   # установка могла сменить язык
+        resolve_lang(ctx, argparse.Namespace(lang=None))   # setup may have changed the language
         if went_back:
             continue
         if not ui.pause():
@@ -303,7 +312,7 @@ def menu(ctx):
 
 
 def run_menu_action(ctx, choice) -> bool:
-    """Возвращает True, если пользователь вернулся «назад» (тогда меню без паузы)."""
+    """True if the user went back (the menu then shows without a pause)."""
     if choice == "1":
         with Lock(ctx.lock_path):
             setup_mod.setup(ctx, argparse.Namespace(
@@ -370,9 +379,9 @@ def menu_show(ctx) -> bool:
             raise Quit()
 
 
-# ---------- запуск ----------
+# ---------- dispatch ----------
 def dispatch(ctx, a):
-    cmd = {"rm": "remove", "del": "remove", "ls": "list", "qr": "show"}.get(a.cmd, a.cmd)
+    cmd = ALIASES.get(a.cmd, a.cmd)
     if a.help or cmd == "help":
         print(help_text(ctx))
         return EXIT_OK
@@ -381,8 +390,8 @@ def dispatch(ctx, a):
         return EXIT_OK
     if os.geteuid() != 0:
         raise Fail("need_root")
-    if getattr(a, "keepalive", None) is not None and not 0 <= a.keepalive <= 65535:
-        raise Fail("bad_args", "--keepalive 0..65535", code=EXIT_USAGE)
+    if getattr(a, "keepalive", None) is not None and not 0 <= a.keepalive <= limits.KEEPALIVE_MAX:
+        raise Fail("bad_args", f"--keepalive 0..{limits.KEEPALIVE_MAX}", code=EXIT_USAGE)
     if getattr(a, "check", False) and not _checkable(cmd, a):
         raise Fail("check_unsupported", cmd or "—", CHECK_COMMANDS, code=EXIT_USAGE)
     if cmd is None:
@@ -416,24 +425,23 @@ def dispatch(ctx, a):
             with Lock(ctx.lock_path):
                 balancer.set_mode(ctx, a.mode)
         return EXIT_OK
-    if cmd == "_snapshot":                      # состояние одним JSON для веб-панели
+    if cmd == "_snapshot":                      # whole state as one JSON for the web panel
         from . import snapshot
         snapshot.snapshot(ctx)
         return EXIT_OK
-    if cmd == "update":                         # без Lock: apt и postinst нового пакета идут параллельно
+    if cmd == "update":                         # no Lock: apt and the new postinst run in parallel
         from . import update
         return update.command(ctx, a) or EXIT_OK
-    if cmd == "web":                            # панель — отдельный пакет: команда уходит ей
+    if cmd == "web":                            # the panel is a separate package: forward the command
         from . import panelsetup
         return panelsetup.command(ctx, a) or EXIT_OK
-        return EXIT_OK
-    if cmd == "_balancer":                      # служба наблюдателя
+    if cmd == "_balancer":                      # watcher unit
         balancer.serve(ctx)
         return EXIT_OK
-    if cmd == "_cascade-boot":                  # служба каскада и ExecStartPre VPN: правила до запуска VPN
+    if cmd == "_cascade-boot":                  # cascade unit and VPN ExecStartPre: rules before the VPN
         cascade.boot(ctx)
         return EXIT_OK
-    if cmd == "_outbound-up":                   # ExecStartPost службы outbound'а
+    if cmd == "_outbound-up":                   # ExecStartPost of an outbound unit
         cascade.outbound_up(ctx, a.iface)
         return EXIT_OK
     if cmd == "add":
@@ -496,7 +504,8 @@ def dispatch(ctx, a):
         return EXIT_OK
     if cmd == "config":
         if a.action in ("get", "set") and not a.key:
-            raise Fail("bad_args", "config " + a.action + " KEY" + (" VALUE" if a.action == "set" else ""), code=EXIT_USAGE)
+            raise Fail("bad_args", f"config {a.action} KEY" + (" VALUE" if a.action == "set" else ""),
+                       code=EXIT_USAGE)
         if a.action == "set" and a.value is None:
             raise Fail("bad_args", "config set KEY VALUE", code=EXIT_USAGE)
         if a.action == "set":
@@ -524,11 +533,11 @@ def dispatch(ctx, a):
         with Lock(ctx.lock_path):
             manage.restore(ctx, a.file, a.trust)
         return EXIT_OK
-    if cmd == "_postinst":                      # из postinst пакета: данные найдены — поднять всё обратно
+    if cmd == "_postinst":                      # package postinst: bring everything back if data exists
         return pkg_postinst(ctx)
-    if cmd == "_prerm":                         # из prerm пакета при удалении: снять службы и правила
+    if cmd == "_prerm":                         # package prerm on removal: stop units, drop rules
         return pkg_prerm(ctx)
-    if cmd == "reload":                         # ExecReload службы
+    if cmd == "reload":                         # unit ExecReload
         ctx.require_configured()
         system.apply_conf(ctx)
         return EXIT_OK
@@ -536,9 +545,17 @@ def dispatch(ctx, a):
 
 
 def outbound_cmd(ctx, a):
-    if a.conf and a.action != "add" or a.name and a.action == "list" or a.arg2 and a.action not in ("geo", "rename"):
-        raise Fail("bad_args", "outbound [list] | add NAME --conf FILE | remove NAME | rename NAME NEW | geo NAME CC|auto",
+    if (a.conf and a.action != "add" or a.name and a.action == "list"
+            or a.arg2 and a.action not in ("geo", "rename")):
+        raise Fail("bad_args",
+                   "outbound [list] | add NAME --conf FILE | remove NAME | rename NAME NEW | geo NAME CC|auto",
                    code=EXIT_USAGE)
+
+    def stage(rows, clients=None):              # cascade rules for the future registry, before files are written
+        if not cascade.active(ctx):
+            return "skipped"
+        return cascade.stage(ctx, check=ui.check_mode(), rows=rows, clients=clients)
+
     if a.action == "geo":
         if not a.name or not a.arg2:
             raise Fail("bad_args", "outbound geo NAME CC|auto", code=EXIT_USAGE)
@@ -548,10 +565,8 @@ def outbound_cmd(ctx, a):
     if a.action == "rename":
         if not a.name or not a.arg2:
             raise Fail("bad_args", "outbound rename NAME NEW", code=EXIT_USAGE)
-        def stage_rn(rows, clients):
-            return cascade.stage(ctx, check=ui.check_mode(), rows=rows, clients=clients) if cascade.active(ctx) else "skipped"
         with Lock(ctx.lock_path):
-            outbound.rename(ctx, a.name, a.arg2, stage=stage_rn)
+            outbound.rename(ctx, a.name, a.arg2, stage=stage)
             if not ui.check_mode():
                 cascade.sync(ctx, rebuild=False)
         return EXIT_OK
@@ -559,15 +574,14 @@ def outbound_cmd(ctx, a):
         outbound.list_(ctx)
         return EXIT_OK
     if not a.name:
-        raise Fail("bad_args", f"outbound {a.action} NAME" + (" --conf FILE" if a.action == "add" else ""), code=EXIT_USAGE)
-    def stage(rows):                            # правила каскада с будущим реестром — до записи файлов
-        return cascade.stage(ctx, check=ui.check_mode(), rows=rows) if cascade.active(ctx) else "skipped"
-
+        raise Fail("bad_args", f"outbound {a.action} NAME" + (" --conf FILE" if a.action == "add" else ""),
+                   code=EXIT_USAGE)
     if a.action == "add":
         if not a.conf:
             raise Fail("bad_args", "outbound add NAME --conf FILE", code=EXIT_USAGE)
         with Lock(ctx.lock_path):
-            outbound.add(ctx, a.name, a.conf, on_saved=lambda: cascade.sync(ctx), stage=stage)   # сразу в выборе каскада
+            # the new outbound joins the cascade pick at once
+            outbound.add(ctx, a.name, a.conf, on_saved=lambda: cascade.sync(ctx), stage=stage)
         return EXIT_OK
     if not ui.yes_mode() and not ui.check_mode() and ui.interactive() and \
             not ui.ask_yes_no(t("ob_q_remove", a.name), False):
@@ -585,18 +599,19 @@ def outbound_cmd(ctx, a):
 
 
 def route_cmd(ctx, a):
-    """route — все клиенты; route ИМЯ — один; route ИМЯ [ИМЯ ...] MODE [--fallback X] — установить (последний
-    аргумент — маршрут); route ИМЯ --fallback X — только резерв."""
+    """route: all clients; route NAME: one; route NAME [NAME ...] MODE [--fallback X]: set (the last argument is
+    the route); route NAME --fallback X: fallback only."""
     args = a.args
     if not args or (len(args) == 1 and not a.fallback):
         if a.fallback:
-            raise Fail("bad_args", "route NAME [NAME ...] [cascade|direct|OUTBOUND] [--fallback blocked|cascade|direct]",
+            raise Fail("bad_args",
+                       "route NAME [NAME ...] [cascade|direct|OUTBOUND] [--fallback blocked|cascade|direct]",
                        code=EXIT_USAGE)
         cascade.route_show(ctx, args[0] if args else None)
         return EXIT_OK
     names, value = (args, None) if len(args) == 1 else (args[:-1], args[-1])
     if value is not None and a.fallback:
-        # route A B --fallback X: если последний аргумент — клиент, а не маршрут, меняется только резерв у всех
+        # route A B --fallback X: if the last argument is a client, not a route, only fallbacks change
         clients = {c["name"] for c in ctx.clients()}
         is_route = value in route.RESERVED or value in {r["name"] for r in outbound.rows(ctx)}
         if value in clients and is_route:
@@ -608,20 +623,16 @@ def route_cmd(ctx, a):
     return EXIT_OK
 
 
-# команды с --check: проверка аргументов и будущих правил nft без изменений
-CHECK_COMMANDS = "add, remove, rename, route, outbound add|remove, cascade on|off, balancer MODE, config set"
-
-
 def _checkable(cmd, a) -> bool:
-    if cmd in ("add", "rename"):
-        return cmd != "add" or bool(a.name)
-    return ((cmd == "remove" and bool(a.name)) or (cmd == "route" and (len(a.args) >= 2 or bool(a.fallback)))
-            or (cmd == "outbound" and a.action in ("add", "remove", "rename", "geo")) or (cmd == "cascade" and a.state is not None)
-            or (cmd == "balancer" and a.mode is not None) or (cmd == "config" and a.action == "set"))
+    return ((cmd == "rename") or (cmd in ("add", "remove") and bool(a.name))
+            or (cmd == "route" and (len(a.args) >= 2 or bool(a.fallback)))
+            or (cmd == "outbound" and a.action in ("add", "remove", "rename", "geo"))
+            or (cmd == "cascade" and a.state is not None) or (cmd == "balancer" and a.mode is not None)
+            or (cmd == "config" and a.action == "set"))
 
 
 def main(proto_name: str, argv=None) -> int:
-    if proto_name == "panel":                   # отдельный пакет веб-панели — своя программа
+    if proto_name == "panel":                   # the web panel package has its own program
         from . import panelcli
         return panelcli.main(argv)
     proto = PROTOS[proto_name]
@@ -641,19 +652,21 @@ def main(proto_name: str, argv=None) -> int:
     except Fail as e:
         msg = t(e.key, *e.args_)
         if a.json:
-            print(system.json_dumps({"schema": JSON_SCHEMA, "error": e.key, "message": msg, **e.extra}), file=sys.stderr)
+            print(system.json_dumps({"schema": JSON_SCHEMA, "error": e.key, "message": msg, **e.extra}),
+                  file=sys.stderr)
         else:
             print(t("error", msg), file=sys.stderr)
         return e.code
     except (OSError, subprocess.CalledProcessError) as e:
-        # непредвиденный сбой команды или файла: понятное сообщение (и JSON в stderr) вместо трассировки
+        # unexpected command or file failure: a clear message (JSON on stderr) instead of a traceback
         if isinstance(e, subprocess.CalledProcessError):
             detail = ((e.stderr or "").strip().splitlines() or [f"exit {e.returncode}"])[-1]
             key, args = "cmd_failed", (" ".join(map(str, e.cmd)), detail)
         else:
             key, args = "os_error", (str(e),)
         if a.json:
-            print(system.json_dumps({"schema": JSON_SCHEMA, "error": key, "message": t(key, *args)}), file=sys.stderr)
+            print(system.json_dumps({"schema": JSON_SCHEMA, "error": key, "message": t(key, *args)}),
+                  file=sys.stderr)
         else:
             print(t("error", t(key, *args)), file=sys.stderr)
         return EXIT_ERR

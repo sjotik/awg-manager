@@ -1,7 +1,7 @@
-"""import: взять под управление существующую установку WireGuard/AmneziaWG из /etc.
+"""import: take over an existing WireGuard/AmneziaWG install from /etc.
 
-Исходный конфиг в /etc не меняется и остаётся запасным: менеджер работает с копией в /opt.
-Откат (--rollback) возвращает штатную службу и исходный конфиг.
+The original config in /etc is left untouched as a fallback; the manager works on a copy in /opt.
+--rollback brings back the stock unit and the original config.
 """
 
 import glob
@@ -15,8 +15,10 @@ from datetime import date
 from . import cascade, conf, i18n, netutil, system, ui
 from .i18n import t
 from .setup import OBF_KEYS, OBF_KEYS_2
-from .util import Fail, atomic_write, read_kv, run, run_ok, write_kv, write_tar
 from . import limits
+from .util import EXIT_USAGE, Fail, atomic_write, read_kv, read_text, run, write_kv, write_tar
+
+IFACE_RE = r"[A-Za-z0-9_=+.-]{1,15}"
 
 
 def import_path(ctx):
@@ -25,16 +27,16 @@ def import_path(ctx):
 
 def find_configs(ctx):
     files = sorted(glob.glob(os.path.join(ctx.proto.legacy_dir, "*.conf")))
-    return [f for f in files if re.fullmatch(r"[A-Za-z0-9_=+.-]{1,15}\.conf", os.path.basename(f))]
+    return [f for f in files if re.fullmatch(IFACE_RE + r"\.conf", os.path.basename(f))]
 
 
 def other_managers(ctx) -> list:
-    """Другие программы, которые правят тот же конфиг: работать параллельно с ними нельзя."""
+    """Other tools that edit the same config; running alongside them is not supported."""
     found = []
     ps = run(["ps", "-eo", "args"], check=False)
     if re.search(r"wgdashboard|WGDashboard|dashboard\.py", ps):
         found.append("WGDashboard")
-    if run_ok(["sh", "-c", "command -v docker"]):
+    if shutil.which("docker"):
         out = run(["docker", "ps", "--format", "{{.Image}} {{.Names}}"], check=False)
         if re.search(r"wg-easy", out):
             found.append("wg-easy")
@@ -48,33 +50,18 @@ def _peer_label(p, live):
     st = live.get(key, {})
     hs = st.get("handshake", 0)
     seen = ui.ago(int(time.time()) - hs) if hs else t("never")
-    return t("import_peer", key[:10] + "…", p.get("AllowedIPs", "?"), seen, ui.fmt_bytes(st.get("rx", 0) + st.get("tx", 0)))
-
-
-def _legacy_dump(ctx, iface):
-    try:
-        out = run([ctx.proto.tool, "show", iface, "dump"], env=ctx.proto.env())
-    except Exception:
-        return {}
-    res = {}
-    for i, line in enumerate(out.splitlines()):
-        f = line.split("\t")
-        if i and len(f) == 8:
-            try:
-                res[f[0]] = {"handshake": int(f[4]), "rx": int(f[5]), "tx": int(f[6])}
-            except ValueError:
-                pass
-    return res
+    return t("import_peer", key[:10] + "…", p.get("AllowedIPs", "?"), seen,
+             ui.fmt_bytes(st.get("rx", 0) + st.get("tx", 0)))
 
 
 def _read_names(path):
+    """--names file: "PUBLICKEY,name" lines."""
     names = {}
-    for line in open(path):
-        line = line.strip().rstrip("\r")
-        if not line or line.startswith("#") or "," not in line:
-            continue
-        k, v = line.split(",", 1)
-        names[k.strip()] = v.strip()
+    for line in read_text(path).splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "," in line:
+            k, v = line.split(",", 1)
+            names[k.strip()] = v.strip()
     return names
 
 
@@ -87,10 +74,10 @@ def do_import(ctx, conf_path=None, names_file=None):
     if mgrs:
         raise Fail("import_other_manager", ", ".join(mgrs))
 
-    # --- какой конфиг ---
+    # --- which config ---
     if conf_path:
         if not os.path.isfile(conf_path):
-            raise Fail("restore_no_file", conf_path, code=2)
+            raise Fail("restore_no_file", conf_path, code=EXIT_USAGE)
         src = conf_path
     else:
         found = find_configs(ctx)
@@ -99,17 +86,17 @@ def do_import(ctx, conf_path=None, names_file=None):
         if len(found) == 1:
             src = found[0]
         elif ui.yes_mode() or not ui.interactive():
-            raise Fail("import_many", ", ".join(found), code=2)
+            raise Fail("import_many", ", ".join(found), code=EXIT_USAGE)
         else:
             src = ui.pick(found, os.path.basename)
     legacy_iface = os.path.basename(src)[:-5] if src.endswith(".conf") else ""
-    if not re.fullmatch(r"[A-Za-z0-9_=+.-]{1,15}", legacy_iface):    # имя интерфейса берётся из имени файла
+    if not re.fullmatch(IFACE_RE, legacy_iface):    # the interface name comes from the file name
         raise Fail("import_bad_conf", src)
     legacy_unit = p.legacy_unit.format(legacy_iface)
-    text = open(src).read().replace("\r", "")
+    text = read_text(src).replace("\r", "")
     iface, peers = conf.parse(text)
 
-    # --- параметры сервера из конфига ---
+    # --- server parameters from the config ---
     priv = iface.get("PrivateKey")
     port = iface.get("ListenPort")
     addrs = []
@@ -123,8 +110,8 @@ def do_import(ctx, conf_path=None, names_file=None):
     server_if = ipaddress.ip_interface(v4[0])
     names = _read_names(names_file) if names_file else {}
 
-    # --- имена пиров ---
-    live = _legacy_dump(ctx, legacy_iface)
+    # --- peer names ---
+    live = system.dump(ctx, legacy_iface)
     rows, used = [], set()
     if peers:
         ui.say("import_found", len(peers), src)
@@ -148,12 +135,12 @@ def do_import(ctx, conf_path=None, names_file=None):
                     break
                 ui.retry("bad_nick", name)
         if not valid_name(name):
-            raise Fail("bad_nick", name, code=2)
+            raise Fail("bad_nick", name, code=EXIT_USAGE)
         used.add(name)
         rows.append({"name": name, "privatekey": "", "publickey": key, "psk": pr.get("PresharedKey", ""),
                      "ips": " ".join(ips), "created": date.today().isoformat(), "source": "imported"})
 
-    # --- новый конфиг: исходный, но с именами пиров и без SaveConfig ---
+    # --- new config: the original with peer names and without SaveConfig ---
     new_text = text
     if re.search(r"^\s*SaveConfig\s*=\s*true", new_text, re.M | re.I):
         ui.warn("import_saveconfig")
@@ -170,7 +157,7 @@ def do_import(ctx, conf_path=None, names_file=None):
         s.update({k.lower(): iface[k] for k in OBF_KEYS + OBF_KEYS_2 if k in iface})
         s["engine"] = "userspace"
 
-    # --- переключение ---
+    # --- switch over ---
     ctx.ensure_dirs()
     tar = write_tar(os.path.join(ctx.backup_dir, f"import-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz"),
                     (p.legacy_dir,))
@@ -188,16 +175,18 @@ def do_import(ctx, conf_path=None, names_file=None):
     ctx.save_clients(rows)
     ctx.write_format_version()
     atomic_write(ctx.conf_path, new_text)
-    cascade.sync(ctx)                           # остался файл включённости от прежней установки — правила по новым данным
+    cascade.sync(ctx)                           # a leftover cascade flag: rules from the new data
 
-    # SaveConfig = true: при остановке wg-quick/awg-quick перезаписывает исходный конфиг текущим
-    # состоянием интерфейса. Запоминаем файл до остановки и возвращаем его байт в байт.
-    original = open(src, "rb").read()
+    # SaveConfig = true makes wg-quick/awg-quick overwrite the original on stop, so keep it byte for byte
+    with open(src, "rb") as f:
+        original = f.read()
     mode = os.stat(src).st_mode & 0o777
     system.systemctl("stop", legacy_unit, check=False)
-    if system.iface_up(legacy_iface):                 # поднят вручную, без службы
+    if system.iface_up(legacy_iface):                 # brought up by hand, without the unit
         run([p.quick, "down", src], env=p.env(), check=False)
-    if open(src, "rb").read() != original:
+    with open(src, "rb") as f:
+        changed = f.read() != original
+    if changed:
         with open(src, "wb") as f:
             f.write(original)
         os.chmod(src, mode)
@@ -228,13 +217,13 @@ def rollback(ctx, quiet=False):
     system.systemctl("disable", "--now", p.collect_timer, check=False)
     system.systemctl("disable", "--now", ctx.unit, check=False)
     system.systemctl("reset-failed", ctx.unit, check=False)
-    if cascade.active(ctx):                     # после отката менеджер не настроен: его каскад не нужен
+    if cascade.active(ctx):                     # after rollback the manager is unconfigured: no cascade
         cascade.stop_units(ctx)
         cascade.teardown(ctx)
     if info.get("legacy_enabled") == "yes":
         system.systemctl("enable", info["legacy_unit"], check=False)
     system.systemctl("start", info["legacy_unit"], check=False)
-    # состояние менеджера убираем в резервную копию: после отката он снова «не настроен»
+    # move the manager state into a backup so it is "not configured" again
     keep = os.path.join(ctx.backup_dir, f"after-rollback-{time.strftime('%Y%m%d-%H%M%S')}")
     os.makedirs(keep, exist_ok=True)
     for d in (ctx.etc, ctx.clients_dir):

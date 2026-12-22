@@ -1,49 +1,54 @@
-"""Обслуживание: config, rename, reissue, status, backup, restore."""
+"""Maintenance: config, rename, reissue, status, backup, restore."""
 
 import os
 import re
 import shutil
+import sqlite3
 import tarfile
 import tempfile
 import time
 from datetime import date, datetime, timezone
 
-from . import __version__, balancer, cascade, conf, engine, firewall, i18n, kmod, netutil, obstate, outbound, system, traffic, ui
+from . import (__version__, balancer, cascade, conf, engine, firewall, i18n, kmod, limits, netutil,
+               obstate, outbound, system, traffic, ui)
 from .clients import client_conf_text, public_view, valid_name
 from .i18n import t
 from .setup import backup as setup_backup
-from .util import Fail, atomic_write, run
+from .util import EXIT_USAGE, Fail, atomic_write, read_text, run
+
+MIN_COLLECT_INTERVAL = 300      # collect_interval floor, seconds (the timer fires every 5 min)
+HOOK_TAIL = 200                 # chars of each foreign hook shown in warnings
 
 # ---------- config ----------
 CONFIG_KEYS = ["lang", "qr", "default_dns", "keepalive", "endpoint", "collect_interval", "history_days"]
 CASCADE_KEYS = ["probe_targets"]
 
 
+def _dns(value):
+    d = netutil.parse_dns(value)
+    return ",".join(d) if d else None
+
+
+def _probe_targets(value):
+    """1–4 IPv4 addresses or host names, not addresses of this server."""
+    d = balancer.parse_targets(value, balancer.local_addresses())
+    return ",".join(d) if d else None
+
+
+VALIDATORS = {
+    "lang": lambda v: v if v in ("ru", "en") else None,
+    "qr": lambda v: v if v in ("yes", "no") else None,
+    "default_dns": _dns,
+    "keepalive": lambda v: v if v.isdigit() and int(v) <= limits.KEEPALIVE_MAX else None,
+    "endpoint": lambda v: v if netutil.valid_endpoint(v) else None,
+    "collect_interval": lambda v: v.strip() if traffic.parse_interval(v) >= MIN_COLLECT_INTERVAL else None,
+    "history_days": lambda v: v if v.isdigit() else None,
+    "probe_targets": _probe_targets,
+}
+
+
 def config_keys(ctx) -> list:
     return CONFIG_KEYS + (CASCADE_KEYS if ctx.proto.cascade else [])
-
-
-def _check_value(key, value):
-    if key == "lang":
-        return value if value in ("ru", "en") else None
-    if key == "qr":
-        return value if value in ("yes", "no") else None
-    if key == "default_dns":
-        d = netutil.parse_dns(value)
-        return ",".join(d) if d else None
-    if key == "keepalive":
-        return value if value.isdigit() and 0 <= int(value) <= 65535 else None
-    if key == "endpoint":
-        return value if netutil.valid_endpoint(value) else None
-    if key == "collect_interval":
-        sec = traffic.parse_interval(value)
-        return value.strip() if sec >= 300 else None
-    if key == "history_days":
-        return value if value.isdigit() else None
-    if key == "probe_targets":                  # адреса проб: 1–4 IPv4 или имени хоста, не адреса этого сервера
-        d = balancer.parse_targets(value, balancer.local_addresses())
-        return ",".join(d) if d else None
-    return None
 
 
 def config_values(ctx) -> dict:
@@ -66,17 +71,17 @@ def config_cmd(ctx, action, key=None, value=None):
             ui.table(t("config_header"), [[k, v, t("cfg_" + k)] for k, v in vals.items()])
         return
     if key not in config_keys(ctx):
-        raise Fail("config_unknown_key", key, ", ".join(config_keys(ctx)), code=2)
+        raise Fail("config_unknown_key", key, ", ".join(config_keys(ctx)), code=EXIT_USAGE)
     if action == "get":
         if ui.json_mode():
             ui.emit_json({key: vals[key]})
         else:
             print(vals[key])
         return
-    v = _check_value(key, value or "")
+    v = VALIDATORS[key](value or "")
     if v is None:
-        raise Fail("config_bad_value", key, value, t("cfg_" + key), code=2)
-    if ui.check_mode():                         # настройки правил nft не меняют: проверяются текущие
+        raise Fail("config_bad_value", key, value, t("cfg_" + key), code=EXIT_USAGE)
+    if ui.check_mode():                         # settings do not change nft rules: check the current ones
         ui.check_report(cascade.stage(ctx, check=True) if cascade.active(ctx) else "skipped")
         return
     if key == "endpoint":
@@ -89,7 +94,7 @@ def config_cmd(ctx, action, key=None, value=None):
         ctx.save_config(c)
         if key == "lang":
             i18n.set_lang(v)
-        if key == "probe_targets":              # новые адреса проб — наблюдатель проверяет outbound'ы сразу
+        if key == "probe_targets":              # new probe targets: the watcher re-probes right away
             system.systemctl("kill", "--signal=USR1", obstate.unit(ctx), check=False)
     if ui.json_mode():
         ui.emit_json({"ok": True, key: v})
@@ -97,30 +102,22 @@ def config_cmd(ctx, action, key=None, value=None):
         ui.say("config_set", key, v)
 
 
-# ---------- rename и reissue ----------
+# ---------- rename and reissue ----------
 def rename(ctx, old, new):
     ctx.require_configured()
     c = ctx.find(old) if valid_name(old) else None
     if not c:
         raise Fail("client_not_found", old)
     if not valid_name(new):
-        raise Fail("bad_nick", new, code=2)
+        raise Fail("bad_nick", new, code=EXIT_USAGE)
     if ctx.find(new):
         raise Fail("nick_taken", new)
-    if ui.check_mode():                         # маршрут едет вместе со строкой клиента, адреса не меняются
+    if ui.check_mode():                         # the route moves with the client row; addresses stay
         ui.check_report(cascade.stage(ctx, check=True) if cascade.active(ctx) else "skipped")
         return
-    atomic_write(ctx.conf_path, conf.rename_peer(open(ctx.conf_path).read(), c["publickey"], new))
-    rows = ctx.clients()
-    for r in rows:
-        if r["name"] == old:
-            r["name"] = new
-    ctx.save_clients(rows)
-    hist = ctx.key_history()
-    for h in hist:
-        if h["name"] == old:
-            h["name"] = new
-    ctx.save_key_history(hist)
+    atomic_write(ctx.conf_path, conf.rename_peer(read_text(ctx.conf_path), c["publickey"], new))
+    ctx.save_clients([{**r, "name": new} if r["name"] == old else r for r in ctx.clients()])
+    ctx.save_key_history([{**h, "name": new} if h["name"] == old else h for h in ctx.key_history()])
     p_old, p_new = ctx.client_conf_path(old), ctx.client_conf_path(new)
     if os.path.exists(p_old):
         os.replace(p_old, p_new)
@@ -131,9 +128,9 @@ def rename(ctx, old, new):
 
 
 def _client_overrides(ctx, name):
-    """DNS и PersistentKeepalive из прежнего конфига клиента: заданные при add (--dns, --keepalive) не теряются."""
+    """DNS and PersistentKeepalive of the old client config, so add --dns/--keepalive survive a reissue."""
     try:
-        iface, peers = conf.parse(open(ctx.client_conf_path(name)).read())
+        iface, peers = conf.parse(read_text(ctx.client_conf_path(name)))
     except OSError:
         return None, None
     dns = iface.get("DNS") if isinstance(iface.get("DNS"), str) else None
@@ -141,13 +138,13 @@ def _client_overrides(ctx, name):
 
 
 def reissue(ctx, name):
-    """Новые ключи для того же имени и адреса. Старый ключ запоминается, чтобы история трафика осталась за клиентом."""
+    """New keys for the same name and address; the old key is kept so traffic history stays with the client."""
     ctx.require_configured()
     c = ctx.find(name) if valid_name(name) else None
     if not c:
         raise Fail("client_not_found", name)
     server, cfg = ctx.server(), ctx.config()
-    text = conf.drop_peer(open(ctx.conf_path).read(), c["publickey"])
+    text = conf.drop_peer(read_text(ctx.conf_path), c["publickey"])
     hist = ctx.key_history()
     hist.append({"name": name, "publickey": c["publickey"], "until": date.today().isoformat()})
     priv = system.genkey(ctx)
@@ -155,7 +152,8 @@ def reissue(ctx, name):
     if c.get("psk"):
         c["psk"] = run([ctx.proto.tool, "genpsk"], env=ctx.proto.env()).strip()
     c["source"] = "created"
-    atomic_write(ctx.conf_path, conf.add_peer(text, name, c["publickey"], ", ".join(c["ips"].split()), c.get("psk", "")))
+    atomic_write(ctx.conf_path, conf.add_peer(text, name, c["publickey"], ", ".join(c["ips"].split()),
+                                              c.get("psk", "")))
     ctx.save_clients([c if r["name"] == name else r for r in ctx.clients()])
     ctx.save_key_history(hist)
     client_text = client_conf_text(ctx, server, cfg, c, *_client_overrides(ctx, name))
@@ -177,35 +175,34 @@ def _timer_next(unit):
 
 
 def _forward_override():
-    """Если /etc/sysctl.conf или /etc/sysctl.d явно ставят ip_forward=0 — systemd-sysctl может сбросить пересылку."""
+    """A sysctl file setting ip_forward=0, which systemd-sysctl may apply and turn forwarding off."""
     d = "/etc/sysctl.d"
     files = ["/etc/sysctl.conf"] + (sorted(os.path.join(d, f) for f in os.listdir(d)) if os.path.isdir(d) else [])
     for f in files:
         try:
-            for line in open(f):
-                if re.match(r"\s*net\.ipv4\.ip_forward\s*=\s*0\s*$", line):
-                    return f
+            if re.search(r"^\s*net\.ipv4\.ip_forward\s*=\s*0\s*$", read_text(f), re.M):
+                return f
         except OSError:
             continue
     return None
 
 
 def engine_info(ctx, s) -> dict:
-    """Движок awg: что выбрано, что работает на самом деле, версии бинарников и модуля."""
+    """awg engine: configured vs actually running, binary and module versions."""
     p = ctx.proto
     own = os.path.join(p.engine_dir, "amneziawg-go")
     has_build = os.access(own, os.X_OK)
     effective = engine.running(ctx) or ("kernel" if kmod.loaded() else "build" if has_build else "userspace")
     try:
-        bins = open(os.path.join(p.root, "VERSIONS")).read().strip().splitlines()
+        bins = read_text(os.path.join(p.root, "VERSIONS")).strip().splitlines()
     except OSError:
         bins = []
     if has_build:
         try:
-            built = open(os.path.join(p.engine_dir, "VERSION")).read().strip()
+            built = read_text(os.path.join(p.engine_dir, "VERSION")).strip()
         except OSError:
             built = "amneziawg-go " + own
-        bins = [built] + [b for b in bins if not b.startswith("amneziawg-go ")]
+        bins = [built, *(b for b in bins if not b.startswith("amneziawg-go "))]
     km = {"version": (kmod.installed_versions() or [None])[0], "kernel": kmod.kernel(),
           "built_for_kernel": kmod.built_for(kmod.kernel()), "loaded": kmod.loaded(),
           "foreign": kmod.foreign_module() or None, "bundled": kmod.bundled_version(ctx) or None}
@@ -228,7 +225,9 @@ def engine_rows(st) -> list:
 
 def _firewall_text(st) -> str:
     fw = st["firewall"]
-    mark = lambda ok: " ✓" if ok else " ✗"   # noqa: E731
+
+    def mark(ok):
+        return " ✓" if ok else " ✗"
     if not fw["managed"]:
         head = t("st_fw_not_managed")
     elif fw["manager"] == "ufw" and st["ufw"]:
@@ -240,9 +239,7 @@ def _firewall_text(st) -> str:
                                           t("st_fwd_rule") + mark(fw["firewalld"]["forward_rule"])])
     else:
         head = t("st_fw_none")
-    if fw["blockers"]:
-        return head + "; " + t("st_fw_blocked")
-    return head
+    return head + "; " + t("st_fw_blocked") if fw["blockers"] else head
 
 
 def status(ctx, engine_only=False):
@@ -253,7 +250,7 @@ def status(ctx, engine_only=False):
             ui.emit_json({"engine": info})
             return 0
         for k, v in engine_rows(info):
-            print(f"{k:<8}{v}" if k else f"{'':<8}{v}")
+            print(f"{k:<8}{v}")
         return 0
     configured = ctx.configured()
     st = {"package": p.package, "version": __version__, "configured": configured,
@@ -267,8 +264,9 @@ def status(ctx, engine_only=False):
         st.update({
             "endpoint": s["endpoint"], "port": int(s["port"]), "subnet": s["subnet"], "wan_iface": s["wan_iface"],
             "clients": len(clients),
-            "online": sum(1 for c in clients if 0 < now - live.get(c["publickey"], {}).get("handshake", 0) < 180),
-            "ip_forward": open("/proc/sys/net/ipv4/ip_forward").read().strip() == "1",
+            "online": sum(0 < now - live.get(c["publickey"], {}).get("handshake", 0) < limits.ONLINE_SECONDS
+                          for c in clients),
+            "ip_forward": read_text("/proc/sys/net/ipv4/ip_forward").strip() == "1",
             "ip_forward_override": _forward_override(),
             "ufw": None,
             "collect_interval": cfg["collect_interval"],
@@ -287,15 +285,16 @@ def status(ctx, engine_only=False):
         if st["firewall"]["manager"] == "firewalld":
             ports = run(["firewall-cmd", "--list-ports"], check=False).split()
             trusted = run(["firewall-cmd", "--zone", "trusted", "--list-interfaces"], check=False).split()
-            st["firewall"]["firewalld"] = {"port_rule": f"{s['port']}/udp" in ports, "forward_rule": ctx.iface in trusted}
+            st["firewall"]["firewalld"] = {"port_rule": f"{s['port']}/udp" in ports,
+                                           "forward_rule": ctx.iface in trusted}
         conn = traffic.connect(ctx)
         if conn:
             try:
                 last = conn.execute("SELECT MAX(timestamp) FROM traffic").fetchone()[0]
                 if last:
-                    st["last_collect"] = datetime.strptime(last, "%Y-%m-%d %H:%M:%S").replace(
-                        tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
-            except Exception:
+                    st["last_collect"] = datetime.strptime(last, traffic.TS_FORMAT).replace(
+                        tzinfo=timezone.utc).astimezone().strftime(traffic.TS_FORMAT)
+            except (sqlite3.Error, ValueError):
                 pass
             conn.close()
         if p.bundled_bins:
@@ -329,7 +328,7 @@ def status(ctx, engine_only=False):
         firewall.warn_blockers(st["firewall"]["blockers"])
 
 
-# ---------- backup и restore ----------
+# ---------- backup and restore ----------
 def backup(ctx, path=None) -> str:
     ctx.require_configured()
     path = setup_backup(ctx, "manual", path)
@@ -341,38 +340,38 @@ def backup(ctx, path=None) -> str:
 
 
 def restore(ctx, path, trust=False):
-    """Восстановление из копии. Архив — данные: конфиги проверяются и пересобираются (restorecheck), чужие
-    команды в конфиге сервера — только с trust (restore --trust из терминала, после предупреждения)."""
+    """Restore from a backup. The archive is data: configs are checked and rebuilt (restorecheck); foreign
+    hook commands only with trust (restore --trust from a terminal, after a warning)."""
     from . import restorecheck
     if not os.path.isfile(path):
-        raise Fail("restore_no_file", path, code=2)
+        raise Fail("restore_no_file", path, code=EXIT_USAGE)
     p = ctx.proto
     ctx.ensure_dirs()
-    tmp = tempfile.mkdtemp(dir=ctx.root)        # на диске, а не в /tmp (tmpfs): распаковка ограничена, но крупна
+    tmp = tempfile.mkdtemp(dir=ctx.root)        # on disk, not tmpfs /tmp: the unpack is capped but can be big
     try:
         try:
             restorecheck.extract(path, tmp)
         except (tarfile.TarError, OSError, EOFError):
             raise Fail("restore_bad_archive", path) from None
-        # всё проверяем до того, как трогать текущую установку
+        # everything is checked before the current install is touched
         foreign = restorecheck.sanitize(ctx, tmp, path, trust)
         if foreign:
-            ui.warn("restore_hooks_trusted", "\n  ".join(x[:200] for x in foreign))
+            ui.warn("restore_hooks_trusted", "\n  ".join(x[:HOOK_TAIL] for x in foreign))
         old_server = ctx.server() if ctx.configured() else {}
         if ctx.configured():
             ui.say("backup_saved", setup_backup(ctx, "restore"))
         system.systemctl("disable", "--now", ctx.unit, check=False)
         had_cascade = cascade.active(ctx)
         if had_cascade:
-            cascade.stop_units(ctx)             # наблюдатель не должен читать etc во время замены
-        outbound.stop_all(ctx)                  # пока конфиги на месте: после замены etc их не снять
+            cascade.stop_units(ctx)             # the watcher must not read etc while it is replaced
+        outbound.stop_all(ctx)                  # while the configs exist: after the swap they cannot be stopped
         if had_cascade:
-            cascade.teardown(ctx)               # правила по прежним данным: интерфейс, outbound'ы
+            cascade.teardown(ctx)               # rules built from the old interface and outbounds
         if old_server and system.manages_firewall(old_server):
             firewall.drop(ctx, old_server.get("port"), old_server.get("wan_iface"))
         ctx.ensure_dirs()
-        for d in ("etc", "clients", "data"):
-            src, dst = os.path.join(tmp, d), getattr(ctx, {"etc": "etc", "clients": "clients_dir", "data": "data"}[d])
+        for d, dst in (("etc", ctx.etc), ("clients", ctx.clients_dir), ("data", ctx.data)):
+            src = os.path.join(tmp, d)
             if os.path.isdir(src):
                 if os.path.isdir(dst):
                     shutil.rmtree(dst)
@@ -383,12 +382,12 @@ def restore(ctx, path, trust=False):
                         os.chmod(os.path.join(root, f), 0o600)
         s = ctx.server()
         try:
-            cascade.sync(ctx)                   # каскад из архива — до запуска VPN
+            cascade.sync(ctx)                   # cascade from the archive before the VPN starts
         except Fail as e:
             raise Fail("cascade_blocks_vpn", t(e.key, *e.args_), ctx.prog) from None
         system.systemctl("enable", ctx.unit, check=False)
         system.systemctl("start", ctx.unit, check=False)
-        system.systemctl("enable", "--now", p.collect_timer, check=False)    # после purge таймер выключен
+        system.systemctl("enable", "--now", p.collect_timer, check=False)    # purge disables the timer
         outbound.start_all(ctx)
         if system.manages_firewall(s):
             firewall.add(ctx, s["port"], s["wan_iface"])

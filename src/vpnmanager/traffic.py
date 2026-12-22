@@ -1,8 +1,8 @@
-"""Трафик: сборщик (collect) и месячный отчёт (stats).
+"""Traffic: the collector (collect) and the monthly report (stats).
 
-rx — получено сервером от клиента (отдал клиент), tx — отправлено сервером клиенту (скачал клиент).
-В базе: rx_raw/tx_raw — сырые счётчики на момент снимка, rx_total/tx_total — накопленный итог,
-который растёт монотонно и переживает сбросы счётчиков (перезапуск службы или сервера).
+rx = received by the server from the client (client upload), tx = sent to the client (client download).
+DB rows: rx_raw/tx_raw are the raw counters at the snapshot, rx_total/tx_total the running total that only
+grows and survives counter resets (service or server restart).
 """
 
 import os
@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from . import system, ui
 from .i18n import t
-from .util import Fail
+from .util import EXIT_USAGE, Fail
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS traffic (
@@ -27,14 +27,17 @@ CREATE TABLE IF NOT EXISTS traffic (
 );
 CREATE INDEX IF NOT EXISTS idx_peer_timestamp ON traffic(peer_public_key, timestamp);
 """
+DB_TIMEOUT = 30         # seconds to wait for a concurrent writer
+TIMER_JITTER = 60       # a scheduled run this much early still collects
+UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+TS_FORMAT = "%Y-%m-%d %H:%M:%S"
+_LAST = "SELECT rx_raw, tx_raw, rx_total, tx_total FROM traffic WHERE peer_public_key=? ORDER BY id DESC LIMIT 1"
 
 
 def parse_interval(s) -> int:
-    """'30m', '12h', '1d', '3600s', '3600' → секунды."""
+    """'30m', '12h', '1d', '3600s', '3600' → seconds (0 if invalid)."""
     m = re.fullmatch(r"\s*(\d+)\s*([smhd]?)\s*", str(s))
-    if not m or int(m.group(1)) == 0:
-        return 0
-    return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+    return int(m.group(1)) * UNITS[m.group(2)] if m else 0
 
 
 def connect(ctx, create=False):
@@ -43,7 +46,7 @@ def connect(ctx, create=False):
     old = os.umask(0o077)
     try:
         os.makedirs(os.path.dirname(ctx.db_path), exist_ok=True)
-        conn = sqlite3.connect(ctx.db_path, timeout=30, isolation_level=None)
+        conn = sqlite3.connect(ctx.db_path, timeout=DB_TIMEOUT, isolation_level=None)
     finally:
         os.umask(old)
     os.chmod(ctx.db_path, 0o600)
@@ -53,7 +56,7 @@ def connect(ctx, create=False):
 
 
 def _delta(cur, prev):
-    """Прирост сырого счётчика; счётчик меньше прошлого — был сброс, весь текущий счётчик и есть прирост."""
+    """Growth of a raw counter; a smaller value means a reset, so all of it is new."""
     return cur - prev if cur >= prev else cur
 
 
@@ -68,8 +71,8 @@ def collect(ctx, force=False, quiet=False) -> int:
         if not force and interval:
             last = conn.execute("SELECT MAX(timestamp) FROM traffic").fetchone()[0]
             if last:
-                age = time.time() - datetime.strptime(last, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
-                if age < interval - 60:      # минута запаса на дрожание таймера
+                age = time.time() - datetime.strptime(last, TS_FORMAT).replace(tzinfo=timezone.utc).timestamp()
+                if age < interval - TIMER_JITTER:
                     if not quiet:
                         ui.say("skipped_interval", _dur(age), cfg["collect_interval"])
                     return 0
@@ -78,10 +81,9 @@ def collect(ctx, force=False, quiet=False) -> int:
             if not quiet:
                 ui.say("no_peers")
             return 0
-        conn.execute("BEGIN IMMEDIATE")      # два одновременных запуска не посчитают трафик дважды
+        conn.execute("BEGIN IMMEDIATE")      # two concurrent runs never count traffic twice
         for key, st in peers.items():
-            row = conn.execute("SELECT rx_raw, tx_raw, rx_total, tx_total FROM traffic WHERE peer_public_key=? "
-                               "ORDER BY id DESC LIMIT 1", (key,)).fetchone()
+            row = conn.execute(_LAST, (key,)).fetchone()
             if row is None:
                 rx_t, tx_t = st["rx"], st["tx"]
                 if not quiet:
@@ -104,11 +106,11 @@ def collect(ctx, force=False, quiet=False) -> int:
 
 
 def cleanup(conn, days):
-    """Удаляет снимки старше days, но по каждому пиру оставляет последний снимок до границы:
-    он нужен как точка отсчёта для отчёта за первый оставшийся месяц."""
+    """Delete snapshots older than days, keeping each peer's last one before the cutoff
+    as the baseline for the first remaining month."""
     if days <= 0:
         return
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(TS_FORMAT)
     conn.execute("BEGIN IMMEDIATE")
     conn.execute("""
         DELETE FROM traffic WHERE timestamp < ? AND id NOT IN (
@@ -122,39 +124,34 @@ def _dur(sec):
 
 
 def _utc_bound(year, month) -> str:
-    """Начало месяца по системному часовому поясу — в UTC, в формате базы."""
+    """Start of the month in the system time zone, as a UTC timestamp in DB format."""
     y, m = year + (month - 1) // 12, (month - 1) % 12 + 1
-    return datetime(y, m, 1).astimezone().astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    return datetime(y, m, 1).astimezone().astimezone(timezone.utc).strftime(TS_FORMAT)
 
 
 def _last_before(conn, bound):
-    """По каждому пиру последний снимок раньше bound: {ключ: (время, rx_total, tx_total)}."""
+    """Each peer's last snapshot before bound: {key: (time, rx_total, tx_total)}."""
     rows = conn.execute("SELECT peer_public_key, timestamp, rx_total, tx_total FROM traffic WHERE id IN "
                         "(SELECT MAX(id) FROM traffic WHERE timestamp < ? GROUP BY peer_public_key)", (bound,))
     return {k: (ts, rx, tx) for k, ts, rx, tx in rows}
 
 
 def usage(conn, month):
-    """{ключ: (rx, tx)} за месяц: итог на последнем снимке месяца минус итог на последнем снимке до месяца.
-    Границы месяца — по системному часовому поясу (в базе время UTC); читаются только нужные снимки."""
+    """{key: (rx, tx)} for the month: total at its last snapshot minus total at the last one before it.
+    Month bounds follow the system time zone (the DB stores UTC)."""
     y, m = map(int, month.split("-"))
     lo, hi = _utc_bound(y, m), _utc_bound(y, m + 1)
     start = _last_before(conn, lo)
-    out = {}
-    for k, (ts, rx, tx) in _last_before(conn, hi).items():
-        if ts >= lo:                          # в самом месяце у пира есть снимок
-            s = start.get(k, (None, 0, 0))
-            out[k] = (rx - s[1], tx - s[2])
-    return out
+    return {k: (rx - start.get(k, (0, 0, 0))[1], tx - start.get(k, (0, 0, 0))[2])
+            for k, (ts, rx, tx) in _last_before(conn, hi).items() if ts >= lo}
 
 
 def live(conn, peers):
-    """Прирост живых счётчиков с последнего снимка: {ключ: (rx, tx)}. Пир без снимков — весь счётчик.
-    Та же арифметика, что у collect (обнуление счётчика — с нуля), но в базу ничего не пишется."""
+    """Live counter growth since each peer's last snapshot: {key: (rx, tx)}; a peer without one counts fully.
+    Same arithmetic as collect, nothing is written."""
     out = {}
     for key, st in peers.items():
-        row = conn.execute("SELECT rx_raw, tx_raw FROM traffic WHERE peer_public_key=? ORDER BY id DESC LIMIT 1",
-                           (key,)).fetchone() if conn else None
+        row = conn.execute(_LAST, (key,)).fetchone() if conn else None
         d = (st["rx"], st["tx"]) if row is None else (_delta(st["rx"], row[0]), _delta(st["tx"], row[1]))
         if d[0] or d[1]:
             out[key] = d
@@ -164,9 +161,9 @@ def live(conn, peers):
 def stats(ctx, month=None, name=None):
     month = month or date.today().strftime("%Y-%m")
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
-        raise Fail("bad_month", date.today().strftime("%Y-%m"), code=2)
+        raise Fail("bad_month", date.today().strftime("%Y-%m"), code=EXIT_USAGE)
     names = {c["publickey"]: (c["name"], False) for c in ctx.clients()}
-    for h in ctx.key_history():                 # старые ключи после reissue — тот же клиент
+    for h in ctx.key_history():                 # old keys after reissue belong to the same client
         names.setdefault(h["publickey"], (h["name"], False))
     for r in ctx.removed():
         names.setdefault(r["publickey"], (r["name"], True))
@@ -175,15 +172,16 @@ def stats(ctx, month=None, name=None):
     has_table = bool(conn and conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='traffic'").fetchone())
     data = usage(conn, month) if has_table else {}
-    current = month == date.today().strftime("%Y-%m")
-    if current:                                 # текущий месяц: снимок + прирост с него — живые цифры
-        for key, (rx, tx) in live(conn if has_table else None, system.dump(ctx)).items():
+    # current month: snapshot + live growth; before the first collection there is no baseline
+    current = has_table and month == date.today().strftime("%Y-%m")
+    if current:
+        for key, (rx, tx) in live(conn, system.dump(ctx)).items():
             a = data.get(key, (0, 0))
             data[key] = (a[0] + rx, a[1] + tx)
     if conn:
         conn.close()
 
-    grouped = {}                                # один клиент с несколькими ключами — одна строка
+    grouped = {}                                # one row per client even with several keys
     for key, (rx, tx) in data.items():
         nm, removed = names.get(key, (None, False))
         if name and nm != name:
@@ -197,7 +195,7 @@ def stats(ctx, month=None, name=None):
     trx, ttx = sum(r["rx"] for r in rows), sum(r["tx"] for r in rows)
 
     if ui.json_mode():
-        ui.emit_json({"month": month, "empty_db": not has_table and not data, "live": current,
+        ui.emit_json({"month": month, "empty_db": not has_table, "live": current,
                       "clients": [{"name": r["name"], "removed": r["removed"], "public_key": r["key"],
                                    "downloaded_bytes": r["tx"], "uploaded_bytes": r["rx"],
                                    "total_bytes": r["rx"] + r["tx"]} for r in rows],
@@ -206,7 +204,7 @@ def stats(ctx, month=None, name=None):
 
     bar = "=" * 42
     print(f"{bar}\n{t('stats_title', ctx.proto.title, month)}\n{bar}\n")
-    if not has_table and not data:
+    if not has_table:
         print(t("empty_db") + "\n")
         return
     if not rows:

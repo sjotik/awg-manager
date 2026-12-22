@@ -1,4 +1,4 @@
-# Клиенты и «интернет»
+# Clients and the "internet"
 FROM debian:trixie
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y -qq iproute2 nftables iptables curl ca-certificates python3 procps iputils-ping wireguard-tools >/dev/null \

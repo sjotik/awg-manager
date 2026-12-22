@@ -1,19 +1,19 @@
-// Снимок состояния сервера (/api/overview) и производные данные; общий для всех экранов.
+// Server state snapshot (/api/overview) and derived data, shared by all views.
 import { reactive, computed } from 'vue'
 import { api, session, selectService } from './api.js'
 import { hsState } from './i18n.js'
-import { STATS_REFRESH_MS } from './limits.js'
+import { limits, STATS_REFRESH_MS } from './limits.js'
 
 export const snap = reactive({ data: null, at: 0, error: null, loading: false, stats: null, statsAt: 0 })
 
 export async function refresh() {
   if (snap.loading) return
-  if (!session.svc) { snap.data = null; return }          // ни одного сервиса: экран «Сервисы»
+  if (!session.svc) { snap.data = null; return }          // no service: the Services screen
   snap.loading = true
   const svc = session.svc
   try {
     const d = await api('overview')
-    if (svc !== session.svc) return                         // пока ждали, переключили сервис
+    if (svc !== session.svc) return                         // the service was switched meanwhile
     snap.data = d
     snap.at = Date.now()
     snap.error = null
@@ -24,7 +24,7 @@ export async function refresh() {
   }
 }
 
-// трафик текущего месяца по клиентам (живой): для полос и KPI
+// live current-month traffic totals for the Overview KPI
 export async function refreshStats(force) {
   if (!session.svc) return
   if (!force && snap.stats && Date.now() - snap.statsAt < STATS_REFRESH_MS) return
@@ -34,10 +34,10 @@ export async function refreshStats(force) {
     if (svc !== session.svc) return
     snap.stats = d
     snap.statsAt = Date.now()
-  } catch { /* полосы просто не покажутся */ }
+  } catch { /* bars are simply not shown */ }
 }
 
-// переключение сервиса: прежний снимок не показываем ни секунды
+// on service switch never show the previous snapshot
 export function switchService(id) {
   selectService(id)
   Object.assign(snap, { data: null, error: null, stats: null, statsAt: 0, loading: false })
@@ -47,44 +47,37 @@ export function switchService(id) {
 export const status = computed(() => snap.data?.status || null)
 export const clients = computed(() => snap.data?.clients?.clients || [])
 export const outbounds = computed(() => snap.data?.outbounds || [])
-// Состояние outbound'а для показа. warn — пробы не отвечают, но туннель жив (свежее рукопожатие): чаще всего
-// виноваты адреса проб или ICMP на выходе, а не сам выход. Балансер такой outbound всё равно не использует.
-export const HS_FRESH = 180
+// Outbound state for display. warn: probes fail but the tunnel is alive (fresh handshake); usually probe
+// targets or ICMP on the exit are to blame, not the exit. The balancer skips such an outbound anyway.
 export function obHealth(o, observer) {
   if (!o.up) return 'dead'
   if (!observer || o.alive == null) return 'unknown'
   if (o.alive) return 'alive'
   const now = snap.data?.now || Math.floor(Date.now() / 1000)
-  return o.latest_handshake && now - o.latest_handshake < HS_FRESH ? 'warn' : 'dead'
+  return o.latest_handshake && now - o.latest_handshake < limits.online_seconds ? 'warn' : 'dead'
 }
 export const balancer = computed(() => snap.data?.balancer || null)
 export const cascade = computed(() => status.value?.cascade || null)
 export const busy = computed(() => snap.data?.busy || null)
 
-// маршрут клиента: пока CLI его не отдаёт — каскад по умолчанию
+// client route; cascade when the CLI does not report one
 export function routeOf(c) {
   if (c.route) return c.route
   const on = cascade.value?.enabled
   return { mode: 'cascade', outbound: null, fallback: null, effective: { target: on ? 'cascade' : 'direct', outbound: null, reason: on ? 'configured' : 'cascade_off' }, legacy: true }
 }
-export const routeSupported = computed(() => !!session.cascade)     // маршруты есть у awg-manager (там, где каскад)
-// какие маршруты можно выбрать сейчас: каскад — только если включён, outbound — только если есть
+export const routeSupported = computed(() => !!session.cascade)     // routes exist in awg-manager (where the cascade is)
+// routes selectable now: cascade only when enabled, outbound only when one exists
 export const routeChoices = computed(() => ({ cascade: !!cascade.value?.enabled, direct: true, outbound: outbounds.value.length > 0 }))
 
-export const monthUsage = computed(() => {
-  const m = {}
-  for (const c of snap.stats?.clients || []) if (!c.removed) m[c.name] = c
-  return m
-})
-
 export const enriched = computed(() => clients.value.map((c) => ({
-  ...c, hs: hsState(c.latest_handshake), route: routeOf(c), usage: monthUsage.value[c.name] || null,
+  ...c, hs: hsState(c.latest_handshake), route: routeOf(c),
   ip: (c.ips[0] || '').replace(/\/32$/, ''),
 })))
 
 export const onlineCount = computed(() => enriched.value.filter((c) => c.hs === 'online').length)
 
-// через какого клиента админ сидит в панели (адрес из подсети VPN)
+// the client the admin uses to reach the panel (address in the VPN subnet)
 export const selfClient = computed(() => enriched.value.find((c) => c.ip && c.ip === session.clientIp)?.name || null)
 export const viaVpn = computed(() => {
   const sub = status.value?.subnet
@@ -95,7 +88,7 @@ export const viaVpn = computed(() => {
   return ((toInt(session.clientIp) & mask) >>> 0) === ((toInt(net) & mask) >>> 0)
 })
 
-// пункты «Внимание»: проблема и где её исправить
+// Attention items: the problem and where to fix it
 export const attention = computed(() => {
   const s = status.value
   if (!s || !s.configured) return []

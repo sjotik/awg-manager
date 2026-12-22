@@ -1,9 +1,9 @@
 #!/bin/bash
 #
-# awg-manager и wg-manager на одном сервере: оба VPN работают одновременно, панели не мешают друг другу,
-# удаление одного пакета не задевает другой. Свой одноразовый стенд (сети vpnm-co-wan, vpnm-co-inet).
-#   tests/coexist_tests.sh [образ]     по умолчанию vpnm-server:debian-trixie
-#   KEEP=1 tests/coexist_tests.sh      оставить стенд
+# awg-manager and wg-manager on one server: both VPNs run at once, panels do not interfere, removing one
+# package leaves the other intact. Own throwaway bed (networks vpnm-co-wan, vpnm-co-inet).
+#   tests/coexist_tests.sh [image]     default vpnm-server:debian-trixie
+#   KEEP=1 tests/coexist_tests.sh      keep the bed
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -27,7 +27,7 @@ check(){ local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi;
 eq()   { [[ "$1" == "$2" ]] && ok "$3" || bad "$3" "ожидалось: [$2], получено: [$1]"; }
 section(){ printf '\n\033[1m== %s\033[0m\n' "$1"; }
 srv()  { docker exec -i "$SRV" bash -c "$1"; }
-# клиент снова на связи после перезапуска своего сервера: новое рукопожатие WireGuard — до ~20 с
+# client reconnects after its server restarts: a new WireGuard handshake takes up to ~20 s
 reconnects() { local i; for i in $(seq 1 40); do docker exec "$1" ping -c1 -W1 "$2" >/dev/null 2>&1 && return 0; done; return 1; }
 
 down() { docker rm -f "$SRV" "$SRV-ca" "$SRV-cw" "$SRV-net" >/dev/null 2>&1; docker network rm "$WAN" "$INET" >/dev/null 2>&1; true; }
@@ -37,7 +37,7 @@ docker network create --subnet 172.27.0.0/24 "$WAN" >/dev/null && docker network
 docker run -d --name "$SRV" --hostname co --network "$WAN" --ip "$SRV_IP" --privileged --cgroupns=host \
     -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock -v "$PWD/..:/repo:ro" "$IMAGE" >/dev/null || exit 1
 docker network connect --ip "$SRV_OUT" "$INET" "$SRV"
-# «интернет»: отвечает адресом, с которого пришёл запрос
+# "internet": replies with the source address of the request
 docker run -d --name "$SRV-net" --network "$INET" --ip "$NET_IP" python:3.12-slim python3 -c '
 import http.server
 class H(http.server.BaseHTTPRequestHandler):

@@ -1,6 +1,6 @@
 <script setup>
-// Сервисы под управлением панели: состояние, установка из релиза (подпись, суммы и место проверяет сервер)
-// и первичная настройка. Тот же экран — вместо панели, пока не настроен ни один сервис.
+// Services managed by the panel: state, install from the release (the server checks signature, sums and space)
+// and initial setup. The same screen replaces the panel while no service is configured.
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { t } from '../i18n.js'
 import { api, fileUrl, session, selectService } from '../api.js'
@@ -8,25 +8,25 @@ import { refresh, switchService } from '../store.js'
 import { ask, attempt, notify } from '../ui.js'
 import { go } from '../router.js'
 import Icon from './Icon.vue'
-import { POLL_INSTALL_MS } from '../limits.js'
+import { INSTALL_TIMEOUT_MS, POLL_INSTALL_MS, REVOKE_URL_MS } from '../limits.js'
 
-defineProps({ first: Boolean })             // первый запуск: ни одного настроенного сервиса
+defineProps({ first: Boolean })             // first run: no configured service
 
 const list = computed(() => session.services)
-const installing = ref('')                  // id сервиса, который ставится
-const removing = ref('')                    // id сервиса, который удаляется
+const installing = ref('')                  // id of the service being installed
+const removing = ref('')                    // id of the service being removed
 const failed = ref('')
 const form = reactive({ id: '', subnet: '', port: '', iface: '', endpoint: '', dns: '', ifaces: [] })
 const busy = ref('')
 let timer = null
 onUnmounted(() => clearInterval(timer))
 onMounted(async () => {
-  const u = await api('update').catch(() => null)          // установка могла идти до открытия страницы
+  const u = await api('update').catch(() => null)          // an install may have started before the page opened
   const inst = u?.update?.install
   if (u?.update?.installing && inst?.kind === 'service') { installing.value = idOf(inst.packages?.[0]); watch() }
   if (u?.update?.installing && inst?.kind === 'remove') { removing.value = idOf(inst.packages?.[0]); watch() }
 })
-// свежий список сервисов (без кэша панели) — после установки и настройки
+// fresh service list (bypassing the panel cache) after install and setup
 async function reload() {
   const r = await api('services').catch(() => null)
   if (r) { session.services = r.services || []; selectService(session.svc) }
@@ -43,12 +43,12 @@ async function install(s) {
   if (!(await ask(t('svc.installQ', s.package, session.version), { warn: t('svc.installWarn') }))) return
   busy.value = s.id
   failed.value = ''
-  const r = await attempt(() => api(`services/${s.id}/install`, { method: 'POST', body: {}, timeout: 170000 }))
+  const r = await attempt(() => api(`services/${s.id}/install`, { method: 'POST', body: {}, timeout: INSTALL_TIMEOUT_MS }))
   busy.value = ''
   if (r) { installing.value = s.id; watch() }
 }
 
-// установка идёт отдельной службой: ждём, пока пакет появится или установка закончится неудачей
+// install runs as a separate unit: wait until the package appears or the install fails
 function watch() {
   clearInterval(timer)
   timer = setInterval(async () => {
@@ -67,7 +67,7 @@ function watch() {
   }, POLL_INSTALL_MS)
 }
 
-// удаление: purge пакета отдельной службой; резервная копия — по выбору, скачивается до удаления
+// removal: package purge in a separate unit; an optional backup is downloaded first
 async function remove(s) {
   const choices = s.configured ? [['backup', t('svc.removeBackup'), t('svc.removeBackupHint')], ['plain', t('svc.removePlain'), '']] : null
   const v = await ask(t('svc.removeQ', s.package), { danger: true, word: s.package, warn: t('svc.removeWarn'), choices })
@@ -88,14 +88,14 @@ async function saveBackup(s) {
     a.href = URL.createObjectURL(await res.blob())
     a.download = name
     a.click()
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+    setTimeout(() => URL.revokeObjectURL(a.href), REVOKE_URL_MS)
     return true
   } catch { notify(t('svc.backupFailed'), true); return false }
 }
 async function removed(inst) {
   const id = removing.value
   removing.value = ''
-  await reload()                              // текущий сервис удалён — selectService выберет оставшийся
+  await reload()                              // the current service is gone: selectService picks the remaining one
   if (inst?.result === 'failed') { failed.value = t('svc.removeFailed', inst.log || ''); return }
   notify(t('svc.removed', list.value.find((x) => x.id === id)?.package || id))
   if (session.svc) switchService(session.svc); else refresh()
@@ -112,7 +112,7 @@ async function openSetup(s) {
 async function setup() {
   busy.value = 'setup'
   const body = { subnet: form.subnet, port: form.port, iface: form.iface, endpoint: form.endpoint, dns: form.dns }
-  const r = await attempt(() => api(`services/${form.id}/setup`, { method: 'POST', body, timeout: 170000 }))
+  const r = await attempt(() => api(`services/${form.id}/setup`, { method: 'POST', body, timeout: INSTALL_TIMEOUT_MS }))
   busy.value = ''
   if (!r) return
   const id = form.id

@@ -1,4 +1,4 @@
-"""Служебное: ошибки, запуск команд, атомарная запись, блокировка, key=value файлы."""
+"""Helpers: user-facing errors, running commands, atomic writes, locking, key=value files."""
 
 import fcntl
 import os
@@ -7,10 +7,12 @@ import tarfile
 import tempfile
 import time
 
+LOCK_WAIT = 30              # seconds to wait for another run to release the lock
+LOCK_POLL = 0.1
+
 
 class Fail(Exception):
-    """Ошибка для пользователя: ключ сообщения и аргументы, код возврата; extra — дополнительные поля ответа
-    --json (например, список клиентов, из-за которых отказ)."""
+    """Error for the user: message key and args, exit code; extra holds additional --json fields."""
 
     def __init__(self, key, *args, code=1, extra=None):
         super().__init__(key)
@@ -21,27 +23,22 @@ class Fail(Exception):
 
 
 class Quit(Exception):
-    """Пользователь выбрал «0 — выход»."""
+    """The user chose "0 — exit"."""
 
 
 class Back(Exception):
-    """Пользователь выбрал «назад»."""
+    """The user chose "back"."""
 
 
-# Коды возврата
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_NOT_CONFIGURED = 0, 1, 2, 3
 
 
-def run(cmd, *, input=None, check=True, env=None, capture=True):
-    """Запуск команды. Возвращает stdout (str)."""
-    r = subprocess.run(
-        cmd, input=input, env=env, text=True,
-        stdout=subprocess.PIPE if capture else None,
-        stderr=subprocess.PIPE if capture else None,
-    )
+def run(cmd, *, input=None, check=True, env=None):
+    """Run a command and return its stdout."""
+    r = subprocess.run(cmd, input=input, env=env, text=True, capture_output=True, check=False)
     if check and r.returncode != 0:
         raise subprocess.CalledProcessError(r.returncode, cmd, r.stdout, r.stderr)
-    return r.stdout if capture else ""
+    return r.stdout
 
 
 def run_ok(cmd, **kw) -> bool:
@@ -53,7 +50,7 @@ def run_ok(cmd, **kw) -> bool:
 
 
 def atomic_write(path, text, mode=0o600):
-    """Запись через временный файл и rename: файл никогда не бывает наполовину записан."""
+    """Write through a temp file and rename, so the file is never half-written."""
     d = os.path.dirname(path) or "."
     os.makedirs(d, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp.")
@@ -69,7 +66,7 @@ def atomic_write(path, text, mode=0o600):
 
 
 class Lock:
-    """Блокировка: два запуска не правят файлы одновременно."""
+    """Exclusive lock so two runs never edit the files at once."""
 
     def __init__(self, path):
         self.path = path
@@ -77,14 +74,17 @@ class Lock:
 
     def __enter__(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        self.f = open(self.path, "w")
-        for _ in range(300):          # до 30 секунд
+        self.f = open(self.path, "w")  # noqa: SIM115 - held until __exit__
+        deadline = time.monotonic() + LOCK_WAIT
+        while True:
             try:
                 fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return self
             except BlockingIOError:
-                time.sleep(0.1)
-        raise Fail("locked")
+                if time.monotonic() >= deadline:
+                    self.f.close()
+                    raise Fail("locked") from None
+                time.sleep(LOCK_POLL)
 
     def __exit__(self, *a):
         fcntl.flock(self.f, fcntl.LOCK_UN)
@@ -92,7 +92,7 @@ class Lock:
 
 
 def write_tar(path, dirs):
-    """Архив tar.gz каталогов (без файлов блокировки). Файл создаётся сразу с правами 600: внутри ключи."""
+    """tar.gz of the dirs without lock files; created as 0600 from the start since it holds keys."""
     os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
     old = os.umask(0o077)
     try:
@@ -107,21 +107,24 @@ def write_tar(path, dirs):
 
 
 def read_kv(path) -> dict:
-    """Файл key=value: пустые строки и # пропускаются, \\r срезается."""
+    """key=value file: blank lines and # comments skipped, \\r stripped. Missing/unreadable file → {}."""
     out = {}
     try:
         with open(path) as f:
             for line in f:
-                line = line.strip().rstrip("\r")
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                out[k.strip()] = v.strip()
-    except OSError:          # нет файла или нет прав (запуск не от root) — как будто файла нет
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    out[k.strip()] = v.strip()
+    except OSError:
         pass
     return out
 
 
+def read_text(path) -> str:
+    with open(path) as f:
+        return f.read()
+
+
 def write_kv(path, data: dict, header=""):
-    text = header + "".join(f"{k}={v}\n" for k, v in data.items())
-    atomic_write(path, text)
+    atomic_write(path, header + "".join(f"{k}={v}\n" for k, v in data.items()))

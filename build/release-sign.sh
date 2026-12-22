@@ -1,11 +1,11 @@
 #!/bin/bash
 #
-# Подпись релиза: файл SHA256SUMS.asc, без него update install релиз не ставит.
-#   build/release-sign.sh v0.3.0 [КЛЮЧ ПАРОЛЬ]   релиз на GitHub (после того как CI его выложил): скачать
-#                                   SHA256SUMS и пакеты, сверить суммы, подписать, выложить SHA256SUMS.asc
-#   build/release-sign.sh dist [КЛЮЧ ПАРОЛЬ]     свои пакеты в каталоге: посчитать SHA256SUMS, подписать
-# КЛЮЧ — текст ключа целиком (в кавычках), ПАРОЛЬ — его пароль. Не переданы — спросит в терминале.
-# Подпись проверяется открытым ключом из packaging/ — тем, что идёт в пакеты.
+# Release signature: SHA256SUMS.asc; update install refuses a release without it.
+#   build/release-sign.sh v0.3.0 [KEY PASSWORD]  GitHub release (after CI published it): download
+#                                   SHA256SUMS and packages, verify sums, sign, upload SHA256SUMS.asc
+#   build/release-sign.sh dist [KEY PASSWORD]    local packages in a directory: compute SHA256SUMS, sign
+# KEY is the whole key text (quoted), PASSWORD its password; missing values are asked on the terminal.
+# The signature is verified with the public key from packaging/, the one shipped in packages.
 #
 set -euo pipefail
 cd "$(dirname "$0")/.."

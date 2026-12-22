@@ -1,10 +1,10 @@
 <script setup>
-// Клиенты: поиск, фильтры (на связи, маршрут), сортировка, массовые действия, карточка клиента
+// Clients: search, filters (online, route), sorting, bulk actions, client card
 import { computed, reactive, ref, watch } from 'vue'
 import { t } from '../i18n.js'
 import { api, session } from '../api.js'
 import { route, go, setQuery } from '../router.js'
-import { enriched, outbounds, routeSupported, refresh, refreshStats, selfClient } from '../store.js'
+import { enriched, outbounds, routeSupported, refresh, selfClient } from '../store.js'
 import { ask, attempt, notify } from '../ui.js'
 import Icon from '../components/Icon.vue'
 import ClientTable from '../components/ClientTable.vue'
@@ -14,8 +14,6 @@ import RouteEditor from '../components/RouteEditor.vue'
 import Modal from '../components/Modal.vue'
 import QrModal from '../components/QrModal.vue'
 
-const props = defineProps({ usage: Boolean, asModal: Boolean, embedded: Boolean })
-if (props.usage) refreshStats()
 
 const q = computed(() => (route.query.q || '').toLowerCase())
 const status = computed(() => route.query.status || '')
@@ -37,12 +35,12 @@ watch(rows, (r) => { const names = new Set(r.map((c) => c.name)); for (const n o
 function toggle(n) { selected.has(n) ? selected.delete(n) : selected.add(n) }
 function toggleAll(on) { selected.clear(); if (on) rows.value.forEach((c) => selected.add(c.name)) }
 
-const openName = computed(() => (props.embedded ? route.query.c : route.parts[1]) || null)
+const openName = computed(() => route.parts[1] || null)
 const openClient = computed(() => enriched.value.find((c) => c.name === openName.value) || null)
 const firstConfig = ref(null)
-function open(c) { props.embedded ? setQuery({ c: c.name }) : go(`/clients/${encodeURIComponent(c.name)}`, route.query) }
-function closePanel() { firstConfig.value = null; props.embedded ? setQuery({ c: null }) : go('/clients', route.query) }
-function renamed(n) { props.embedded ? setQuery({ c: n }) : go(`/clients/${encodeURIComponent(n)}`, route.query) }
+function open(c) { go(`/clients/${encodeURIComponent(c.name)}`, route.query) }
+function closePanel() { firstConfig.value = null; go('/clients', route.query) }
+function renamed(n) { go(`/clients/${encodeURIComponent(n)}`, route.query) }
 
 const adding = computed(() => !!route.query.add)
 function created(r) { firstConfig.value = r.config; setQuery({ add: null }); open(r.client) }
@@ -96,7 +94,7 @@ const routeOptions = computed(() => [['', t('all')], ['cascade', t('routeMode.ca
     </div>
 
     <div class="card flush">
-      <ClientTable v-if="rows.length" :rows="rows" :selected="selected" :usage="usage" @open="open" @toggle="toggle" @toggle-all="toggleAll"
+      <ClientTable v-if="rows.length" :rows="rows" :selected="selected" @open="open" @toggle="toggle" @toggle-all="toggleAll"
                    @qr="qrFor = $event.name" @copy="copyConfig" @remove="removeOne" />
       <div v-else class="empty">{{ enriched.length ? t('noMatch') : t('noClients') }}</div>
     </div>
@@ -109,7 +107,7 @@ const routeOptions = computed(() => [['', t('all')], ['cascade', t('routeMode.ca
       <button class="btn ghost" @click="selected.clear()">{{ t('clear') }}</button>
     </div>
 
-    <ClientPanel v-if="openClient" :key="openClient.name" :client="openClient" :as-modal="asModal" :initial-config="firstConfig"
+    <ClientPanel v-if="openClient" :key="openClient.name" :client="openClient" :initial-config="firstConfig"
                  @close="closePanel" @renamed="renamed" />
     <QrModal v-if="qrFor" :name="qrFor" @close="qrFor = null" />
     <AddClient v-if="adding" @close="setQuery({ add: null })" @created="created" />

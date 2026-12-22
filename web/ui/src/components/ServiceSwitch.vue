@@ -1,11 +1,11 @@
 <script setup>
-// Переключатель сервисов в боковом меню: AmneziaWG / WireGuard (только настроенные); второго нет — ссылка «добавить»
+// Service switch in the side menu: AmneziaWG / WireGuard (configured only); an "add" link when there is no second
 import { computed } from 'vue'
 import { t } from '../i18n.js'
 import { session, configured } from '../api.js'
 import { switchService } from '../store.js'
 import { href, route, go } from '../router.js'
-// карточка клиента или outbound'а другого сервиса не остаётся открытой; раздел «Сервер → …» сохраняется
+// a client or outbound card of the other service closes; the Server → … section is kept
 function pick(id) {
   switchService(id)
   if (route.parts.length > 1 && route.parts[0] !== 'server') go('/' + route.parts[0])

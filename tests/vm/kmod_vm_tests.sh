@@ -1,12 +1,11 @@
 #!/bin/bash
 #
-# Модуль ядра AmneziaWG в настоящей виртуальной машине (своё ядро, модуль загружается):
-# сборка через DKMS, VPN на модуле, перезагрузка, обновление ядра с пересборкой, откат на
-# amneziawg-go, переключение движка, удаление пакета.
-#   tests/vm/kmod_vm_tests.sh [образ.qcow2]          в ВМ (QEMU в Docker)
-#   KMOD_TARGET=host tests/vm/kmod_vm_tests.sh       прямо на этой машине через sudo (раннер GitHub:
-#                                                    он сам виртуальная машина); без перезагрузок
-# Клиент — в сетевом пространстве имён той же машины (veth), чтобы не поднимать вторую.
+# AmneziaWG kernel module in a real VM (own kernel, the module loads): DKMS build, VPN on the module,
+# reboot, kernel upgrade with rebuild, fallback to amneziawg-go, engine switch, package removal.
+#   tests/vm/kmod_vm_tests.sh [image.qcow2]          in a VM (QEMU in Docker)
+#   KMOD_TARGET=host tests/vm/kmod_vm_tests.sh       on this machine via sudo (a GitHub runner is itself
+#                                                    a VM); no reboots
+# The client lives in a network namespace of the same machine (veth), so no second VM is needed.
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -42,9 +41,9 @@ else
     sudo cp "$DEB" /root/
 fi
 vm "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq /root/$(basename "$DEB") python3 curl >/dev/null 2>&1"
-KMV=$(vm "sed -n 's/^PACKAGE_VERSION=\"\\?\\([^\"]*\\)\"\\?\$/\\1/p' $ROOT/kmod/dkms.conf")      # версия исходников модуля — из пакета
+KMV=$(vm "sed -n 's/^PACKAGE_VERSION=\"\\?\\([^\"]*\\)\"\\?\$/\\1/p' $ROOT/kmod/dkms.conf")      # module source version from the package
 
-# клиент в пространстве имён cli: veth 10.200.0.2 → сервер 10.200.0.1
+# client in namespace cli: veth 10.200.0.2 → server 10.200.0.1
 vm 'cat > /root/netns.sh <<EOF
 ip netns add cli 2>/dev/null
 ip link add veth0 type veth peer name veth1 2>/dev/null && ip link set veth1 netns cli
@@ -54,7 +53,7 @@ ip netns exec cli ip link set veth1 up; ip netns exec cli ip link set lo up
 EOF
 sh /root/netns.sh'
 WAN=$(vm "ip route show default | awk '{print \$5; exit}'")
-client_up() {   # $1 — имя клиента
+client_up() {   # $1: client name
     vm "ip netns exec cli $ROOT/bin/awg-quick down /root/c.conf >/dev/null 2>&1; grep -v '^DNS' $ROOT/clients/$1.conf > /root/c.conf; chmod 600 /root/c.conf
         ip netns exec cli env PATH=$ROOT/bin:\$PATH WG_QUICK_USERSPACE_IMPLEMENTATION=$ROOT/bin/amneziawg-go WG_SUDO=1 $ROOT/bin/awg-quick up /root/c.conf >/dev/null 2>&1"
 }
@@ -78,7 +77,7 @@ section "VPN через модуль ядра"
 vm "$PKG add alice >/dev/null 2>&1"
 client_up alice
 check "клиент видит сервер 10.66.66.1 через туннель" tunnel_ok
-# </dev/null и setsid: иначе ssh ждёт фоновый процесс и не возвращается
+# </dev/null and setsid: otherwise ssh waits for the background process
 vm "mkdir -p /root/www && head -c 20971520 /dev/urandom > /root/www/blob; cd /root/www; (setsid nohup python3 -m http.server 8080 --bind 10.66.66.1 </dev/null >/dev/null 2>&1 &)"
 sleep 2
 got=$(vm "ip netns exec cli curl -s -m 120 -o /dev/null -w '%{size_download} %{speed_download}' http://10.66.66.1:8080/blob")
@@ -86,7 +85,7 @@ eq "${got%% *}" 20971520 "скачано 20 MiB через туннель (ск�
 check "у пира есть рукопожатие и трафик" vm "$ROOT/bin/awg show awg0 transfer | awk '{s+=\$2+\$3} END {exit !(s > 20000000)}'"
 
 sh_netns() { vm "sh /root/netns.sh"; }
-reboot_into() {   # $1 — ядро (необязательно); имя пункта меню берётся из grub.cfg (Debian и Ubuntu называют по-разному)
+reboot_into() {   # $1: kernel (optional); the menu entry name comes from grub.cfg (Debian and Ubuntu differ)
     [[ -n "${1:-}" ]] && vm "sub=\$(grep -m1 '^submenu ' /boot/grub/grub.cfg | cut -d\"'\" -f2)
         ent=\$(grep -F \"with Linux $1'\" /boot/grub/grub.cfg | grep -m1 'menuentry ' | cut -d\"'\" -f2)
         grub-reboot \"\$sub>\$ent\""
@@ -106,7 +105,7 @@ fi
 
 # ======================================================================
 section "Новое ядро: DKMS сам собирает модуль для него"
-# другое семейство ядра (обычное вместо cloud, у Ubuntu — HWE) — как установка обновления ядра
+# another kernel flavour (generic instead of cloud, HWE on Ubuntu), like a kernel upgrade
 if vm "grep -q '^ID=ubuntu' /etc/os-release"; then
     UVER=$(vm ". /etc/os-release; echo \$VERSION_ID")
     NEWK="linux-image-generic-hwe-$UVER linux-headers-generic-hwe-$UVER"
@@ -118,7 +117,7 @@ KV1=$(vm "ls /lib/modules" | grep -vxF -f <(echo "$before") | sort -V | tail -n 
 check "новое ядро: ${KV1:-нет}" test -n "$KV1"
 check "модуль собран для нового ядра без участия awg-manager" vm "[ -n '$KV1' ] && dkms status -m $DMS -k $KV1 | grep -q installed"
 if [[ $TARGET == vm ]]; then
-    # grub.d у Ubuntu переопределяет /etc/default/grub — свой файл последним
+    # Ubuntu's grub.d overrides /etc/default/grub, so our file goes last
     vm "echo GRUB_DEFAULT=saved > /etc/default/grub.d/99-vpnm-test.cfg 2>/dev/null || sed -i 's/^GRUB_DEFAULT=.*/GRUB_DEFAULT=saved/' /etc/default/grub; update-grub >/dev/null 2>&1"
     reboot_into "$KV1"
     eq "$(vm "uname -r")" "$KV1" "загрузилось новое ядро"

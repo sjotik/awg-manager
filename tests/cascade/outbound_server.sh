@@ -1,10 +1,10 @@
 #!/bin/bash
 #
-# Выходной сервер для стенда каскада: запускается внутри контейнера-выхода.
-#   outbound_server.sh awg|wg ПОРТ ПОДСЕТЬ АДРЕС
-#     ПОДСЕТЬ — первые три октета /24 туннеля (10.201.1), АДРЕС — внешний адрес выхода для Endpoint
-# Поднимает сервер wg/awg с NAT наружу (eth0) и печатает клиентский конфиг для каскада.
-# AmneziaWG — через amneziawg-go (в контейнере модуль ядра не загрузить), WireGuard — только модулем ядра.
+# Exit server for the cascade bed, run inside an exit container.
+#   outbound_server.sh awg|wg PORT SUBNET ADDRESS
+#     SUBNET: first three octets of the tunnel /24 (10.201.1); ADDRESS: the exit's external Endpoint address
+# Starts a wg/awg server with NAT out of eth0 and prints the client config for the cascade.
+# AmneziaWG runs on amneziawg-go (no kernel module in containers), WireGuard only as a kernel module.
 set -euo pipefail
 umask 077
 KIND="${1:-}" PORT="${2:-}" NET="${3:-}" EP="${4:-}"

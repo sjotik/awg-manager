@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# Тесты команд обслуживания: config, rename, reissue, status, backup, restore.
-#   tests/manage_tests.sh awg [образ]
+# Maintenance commands: config, rename, reissue, status, backup, restore.
+#   tests/manage_tests.sh awg [image]
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -13,9 +13,9 @@ ROOT="/opt/$PKG"
 IFACE="${PROTO}0"
 CONF="$ROOT/etc/$IFACE.conf"
 CLIENTS="$ROOT/clients/clients.csv"
-SRV_IP=172.30.0.10
-SRV_OUT=172.31.0.10
-NET_IP=172.31.0.20
+SRV_IP=172.22.0.10
+SRV_OUT=172.23.0.10
+NET_IP=172.23.0.20
 # shellcheck source=common.sh
 source ./common.sh
 
@@ -25,8 +25,8 @@ bad()  { FAIL=$((FAIL+1)); FAILED+=("$1"); printf '  \033[31mFAIL\033[0m %s\n' "
 check(){ local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
 eq()   { [[ "$1" == "$2" ]] && ok "$3" || bad "$3" "ожидалось: [$2], получено: [$1]"; }
 section(){ printf '\n\033[1m== %s\033[0m\n' "$1"; }
-srv()  { docker exec -i vpnm-server bash -c "$1"; }
-M()    { docker exec -i vpnm-server "$PKG" "$@"; }
+srv()  { docker exec -i vpnt-server bash -c "$1"; }
+M()    { docker exec -i vpnt-server "$PKG" "$@"; }
 jget() { python3 -c "import sys, json; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$1"; }
 
 ./env.sh down; ./env.sh up "$BASE" || { echo "стенд не поднялся"; exit 1; }
@@ -35,18 +35,18 @@ srv "apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get 
 M setup -y --lang ru --subnet 10.66.66.0/24 --port 51888 --iface eth0 --endpoint $SRV_IP --dns 1.1.1.1 --qr no >/dev/null 2>&1 || { echo "setup не прошёл"; exit 1; }
 
 connect() {
-    docker exec vpnm-server cat "$ROOT/clients/$1.conf" | grep -v '^DNS' \
-        | if [[ $PROTO == awg ]]; then docker exec -i vpnm-client1 bash -c 'cat > /etc/amnezia/amneziawg/awg0.conf; chmod 600 /etc/amnezia/amneziawg/awg0.conf'
-          else docker exec -i vpnm-client1 bash -c 'cat > /etc/wireguard/wg0.conf; chmod 600 /etc/wireguard/wg0.conf'; fi
+    docker exec vpnt-server cat "$ROOT/clients/$1.conf" | grep -v '^DNS' \
+        | if [[ $PROTO == awg ]]; then docker exec -i vpnt-client1 bash -c 'cat > /etc/amnezia/amneziawg/awg0.conf; chmod 600 /etc/amnezia/amneziawg/awg0.conf'
+          else docker exec -i vpnt-client1 bash -c 'cat > /etc/wireguard/wg0.conf; chmod 600 /etc/wireguard/wg0.conf'; fi
     if [[ $PROTO == awg ]]; then
-        docker exec vpnm-client1 bash -c 'awg-quick down awg0 >/dev/null 2>&1; WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go WG_SUDO=1 awg-quick up awg0 >/dev/null 2>&1'
+        docker exec vpnt-client1 bash -c 'awg-quick down awg0 >/dev/null 2>&1; WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go WG_SUDO=1 awg-quick up awg0 >/dev/null 2>&1'
     else
-        docker exec vpnm-client1 bash -c 'wg-quick down wg0 >/dev/null 2>&1; wg-quick up wg0 >/dev/null 2>&1'
+        docker exec vpnt-client1 bash -c 'wg-quick down wg0 >/dev/null 2>&1; wg-quick up wg0 >/dev/null 2>&1'
     fi
 }
-via_vpn_ip() { docker exec vpnm-client1 curl -s -m 8 "http://$NET_IP:8000/ip"; }
+via_vpn_ip() { docker exec vpnt-client1 curl -s -m 8 "http://$NET_IP:8000/ip"; }
 MiB=1048576
-docker exec vpnm-client1 bash -c "echo '$SRV_IP vpn.example.test' >> /etc/hosts"   # для теста config set endpoint
+docker exec vpnt-client1 bash -c "echo '$SRV_IP vpn.example.test' >> /etc/hosts"   # for the config set endpoint test
 
 # ======================================================================
 section "config"
@@ -69,7 +69,7 @@ M config set nosuch 1 >/dev/null 2>&1; eq "$?" 2 "неизвестный клю�
 M config set collect_interval 1h >/dev/null 2>&1
 eq "$(M config get collect_interval)" 1h "collect_interval = 1h"
 M config set lang en >/dev/null 2>&1
-check "смена языка: сообщения на английском" bash -c "docker exec vpnm-server $PKG add c2 2>&1 | grep -q 'Client c2 added'"
+check "смена языка: сообщения на английском" bash -c "docker exec vpnt-server $PKG add c2 2>&1 | grep -q 'Client c2 added'"
 M config set lang ru >/dev/null 2>&1
 M config set endpoint $SRV_IP >/dev/null 2>&1
 
@@ -92,19 +92,19 @@ M rename nobody x >/dev/null 2>&1; eq "$?" 1 "rename несуществующе�
 section "reissue: новые ключи, тот же адрес, история трафика остаётся за клиентом"
 connect phone
 eq "$(via_vpn_ip)" "$SRV_OUT" "phone подключён"
-docker exec vpnm-client1 curl -s -o /dev/null "http://$NET_IP:8000/bytes/$((3*MiB))"
+docker exec vpnt-client1 curl -s -o /dev/null "http://$NET_IP:8000/bytes/$((3*MiB))"
 M collect --force >/dev/null 2>&1
 old_key=$(srv "awk -F, '\$1==\"phone\"{print \$3}' $CLIENTS"); old_ip=$(srv "awk -F, '\$1==\"phone\"{print \$5}' $CLIENTS")
 out=$(M reissue phone -y 2>&1); rc=$?
 eq "$rc" 0 "reissue"
 new_key=$(srv "awk -F, '\$1==\"phone\"{print \$3}' $CLIENTS")
-check "ключ сменился, адрес тот же" bash -c "[[ '$new_key' != '$old_key' && \$(docker exec vpnm-server awk -F, '\$1==\"phone\"{print \$5}' $CLIENTS) == '$old_ip' ]]"
+check "ключ сменился, адрес тот же" bash -c "[[ '$new_key' != '$old_key' && \$(docker exec vpnt-server awk -F, '\$1==\"phone\"{print \$5}' $CLIENTS) == '$old_ip' ]]"
 check "в конфиге сервера новый ключ, старого нет" srv "grep -qF 'PublicKey = $new_key' $CONF && ! grep -qF '$old_key' $CONF"
 check "старый ключ записан в историю" srv "grep -qF '$old_key' $ROOT/clients/key_history.csv"
-check "старый конфиг клиента больше не работает" bash -c "[[ \"\$(docker exec vpnm-client1 curl -s -m 6 http://$NET_IP:8000/ip)\" != '$SRV_OUT' ]]"
+check "старый конфиг клиента больше не работает" bash -c "[[ \"\$(docker exec vpnt-client1 curl -s -m 6 http://$NET_IP:8000/ip)\" != '$SRV_OUT' ]]"
 connect phone
 eq "$(via_vpn_ip)" "$SRV_OUT" "новый конфиг работает"
-docker exec vpnm-client1 curl -s -o /dev/null "http://$NET_IP:8000/bytes/$((2*MiB))"
+docker exec vpnt-client1 curl -s -o /dev/null "http://$NET_IP:8000/bytes/$((2*MiB))"
 M collect --force >/dev/null 2>&1
 out=$(M stats --json)
 eq "$(jget '[c["name"] for c in d["clients"] if c["name"] == "phone"].__len__()' <<< "$out")" 1 "в отчёте phone одной строкой (старый и новый ключ вместе)"
@@ -120,17 +120,17 @@ check "status: служба, сервер, клиенты, ufw, сбор" bash -
 out=$(M status --json)
 eq "$(jget 'd["status"]["service"], d["status"]["ip_forward"], d["status"]["ufw"]["forward_rule"], d["status"]["clients"]' <<< "$out")" "('active', True, True, 2)" "status --json"
 srv "echo 'net.ipv4.ip_forward = 0' > /etc/sysctl.d/90-test.conf"
-check "status предупреждает о файле, выключающем пересылку" bash -c "docker exec vpnm-server $PKG status | grep -q '90-test.conf'"
+check "status предупреждает о файле, выключающем пересылку" bash -c "docker exec vpnt-server $PKG status | grep -q '90-test.conf'"
 srv "rm /etc/sysctl.d/90-test.conf"
 srv "ufw --force delete allow 51888/udp >/dev/null"
-check "status: пропавшее правило ufw отмечено ✗" bash -c "docker exec vpnm-server $PKG status | grep -q 'правило порта ✗'"
+check "status: пропавшее правило ufw отмечено ✗" bash -c "docker exec vpnt-server $PKG status | grep -q 'правило порта ✗'"
 srv "ufw allow 51888/udp comment $PKG >/dev/null"
 
 section "backup и restore"
 out=$(M backup 2>&1); rc=$?
 B=$(grep -oE '/opt/[^ ]+\.tar\.gz' <<< "$out")
-check "backup создан, права 600" bash -c "(( $rc == 0 )) && [[ \$(docker exec vpnm-server stat -c %a '$B') == 600 ]]"
-check "в копии etc, clients, data" bash -c "docker exec vpnm-server tar -tzf '$B' | grep -q '^etc/server' && docker exec vpnm-server tar -tzf '$B' | grep -q '^clients/clients.csv' && docker exec vpnm-server tar -tzf '$B' | grep -q '^data/traffic.db'"
+check "backup создан, права 600" bash -c "(( $rc == 0 )) && [[ \$(docker exec vpnt-server stat -c %a '$B') == 600 ]]"
+check "в копии etc, clients, data" bash -c "docker exec vpnt-server tar -tzf '$B' | grep -q '^etc/server' && docker exec vpnt-server tar -tzf '$B' | grep -q '^clients/clients.csv' && docker exec vpnt-server tar -tzf '$B' | grep -q '^data/traffic.db'"
 srv "cp '$B' /root/keep.tar.gz"
 M add tmp1 >/dev/null 2>&1; M remove c2 -y >/dev/null 2>&1
 M setup --force -y --lang ru --subnet 10.99.0.0/24 --port 51999 --iface eth0 --endpoint $SRV_IP --dns 1.1.1.1 --qr no >/dev/null 2>&1
@@ -154,16 +154,16 @@ with tarfile.open('/root/dev.tar.gz', 'w:gz') as tf:
 PY
 mkdir -p /tmp/nokey/etc && printf 'port=1\n' > /tmp/nokey/etc/server && printf '[Interface]\n' > /tmp/nokey/etc/$IFACE.conf && tar -czf /root/nokey.tar.gz -C /tmp/nokey etc"
 M restore /root/trav.tar.gz >/dev/null 2>&1; rc=$?
-check "архив с ../ в пути: отказ, ничего не распаковано" bash -c "(( $rc == 1 )) && ! docker exec vpnm-server test -e /tmp/pwned"
+check "архив с ../ в пути: отказ, ничего не распаковано" bash -c "(( $rc == 1 )) && ! docker exec vpnt-server test -e /tmp/pwned"
 M restore /root/dev.tar.gz >/dev/null 2>&1; eq "$?" 1 "архив с файлом устройства: отказ"
 M restore /root/nokey.tar.gz >/dev/null 2>&1; rc=$?
-check "архив с неполным server: отказ до изменений, клиенты на месте" bash -c "(( $rc == 1 )) && docker exec vpnm-server grep -q '^phone,' $CLIENTS"
+check "архив с неполным server: отказ до изменений, клиенты на месте" bash -c "(( $rc == 1 )) && docker exec vpnt-server grep -q '^phone,' $CLIENTS"
 eq "$(srv "systemctl is-active $PKG@$IFACE.service")" active "после отказов служба работает"
 
 # ======================================================================
 if [[ $PROTO == awg ]]; then
 section "своя сборка amneziawg-go в engine/: служба берёт её, обновление пакета не затирает"
-# вместо долгой сборки на сервере кладём копию бинарника из пакета: проверяется выбор и сохранность
+# instead of a long build on the server, copy the packaged binary: checks the choice and that it is kept
 engine_pid() { srv "pgrep -f '^$ROOT/$1/amneziawg-go $IFACE'" >/dev/null; }
 check "по умолчанию работает amneziawg-go из пакета" engine_pid bin
 eq "$(M status --json | jget 'd["status"]["engine"]')" userspace "status: userspace"
@@ -176,7 +176,7 @@ check "после переустановки пакета сборка на ме
 srv "systemctl restart $PKG@$IFACE.service"
 check "и служба по-прежнему берёт её" engine_pid engine
 M backup /root/eng.tar.gz >/dev/null 2>&1
-check "в резервную копию сборка не попадает" bash -c "! docker exec vpnm-server tar -tzf /root/eng.tar.gz | grep -q engine"
+check "в резервную копию сборка не попадает" bash -c "! docker exec vpnt-server tar -tzf /root/eng.tar.gz | grep -q engine"
 srv "rm -rf $ROOT/engine && systemctl restart $PKG@$IFACE.service"
 check "без engine/ служба вернулась к amneziawg-go из пакета" engine_pid bin
 eq "$(srv "systemctl is-active $PKG@$IFACE.service")" active "служба работает"

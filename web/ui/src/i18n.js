@@ -1,5 +1,6 @@
-// Строки интерфейса RU/EN и форматирование. Сообщения команд (ошибки CLI) приходят с сервера уже на выбранном языке.
+// UI strings RU/EN and formatting. Command messages (CLI errors) come from the server in the chosen language.
 import { reactive, watchEffect } from 'vue'
+import { limits } from './limits.js'
 
 export const prefs = reactive({
   lang: localStorage.getItem('lang') || ((navigator.language || '').startsWith('ru') ? 'ru' : 'en'),
@@ -12,7 +13,7 @@ const S = {
     signOut: 'Выйти', theme: { auto: 'Тема: как в системе', light: 'Тема: светлая', dark: 'Тема: тёмная' }, lang: 'English',
     nav: { overview: 'Обзор', clients: 'Клиенты', cascade: 'Каскад', traffic: 'Трафик', server: 'Сервер', docs: 'Документация' },
     updated: (s) => `обновлено ${s} с назад`, stale: 'нет связи с сервером', more: 'Ещё',
-    // обзор
+    // overview
     attention: 'Внимание', service: 'Служба', running: 'работает', stopped: 'остановлена', clients: 'Клиенты', online: 'на связи',
     cascade: 'Каскад', traffic: 'Трафик', thisMonth: 'за текущий месяц', network: 'Сеть', aliveOf: (a, t) => `живы ${a} из ${t}`,
     off: 'выключен', on: 'включён', topology: 'Схема', all: 'Все', onlineOnly: 'На связи',
@@ -22,7 +23,7 @@ const S = {
       rules: 'Правила каскада не применены', observer: 'Наблюдатель каскада не работает', allDead: 'Все outbound\'ы мертвы: клиенты каскада без интернета (утечки нет)',
       service: 'Служба VPN не работает',
     },
-    // топология
+    // topology
     t: {
       server: 'сервер', balancer: 'балансер', internet: 'Интернет', viaOutbounds: 'через outbound\'ы', direct: 'напрямую',
       seesOutbound: (n) => `Сайты видят адрес ${n}`, seesServer: 'Сайты видят адрес этого сервера', blocked: 'заблокировано',
@@ -32,7 +33,7 @@ const S = {
       legendCascade: 'каскад', legendPin: 'закреплён', legendDirect: 'напрямую', legendDead: 'мёртв',
     },
     hs: { online: 'на связи', recent: 'давно не было рукопожатия', never: 'рукопожатий не было' },
-    // клиенты
+    // clients
     addClient: 'Новый клиент', name: 'Имя', ip: 'IP', lastSeen: 'Рукопожатие', down: 'Скачано', up: 'Отдано', total: 'Всего',
     route: 'Маршрут', created: 'Создан', search: 'Поиск по имени или IP', selected: (n) => `Выбрано: ${n}`, clear: 'Снять выбор',
     namePh: 'латиница, цифры, . _ -', nameRule: 'Латиница, цифры, точка, дефис, подчёркивание; до 32 символов, не с точки или дефиса',
@@ -68,12 +69,12 @@ const S = {
     helpLastCollect: (p) => `Когда был последний снимок. Если он давно не обновлялся — проверьте таймер: systemctl status ${p}-collect.timer`,
     docs: 'Документация',
     forgotPassword: (p) => `Забыли пароль? Задайте новый в терминале сервера, текущий там не нужен: ${p} web login`,
-    showQr: 'QR-код', copyConfig: 'Скопировать конфиг', tipQr: 'Показать QR-код', tipCopy: 'Скопировать конфиг в буфер', tipRemove: 'Удалить клиента', obState: { alive: 'Работает', dead: 'Не отвечает', warn: 'Нет данных' },
+    copyConfig: 'Скопировать конфиг', tipQr: 'Показать QR-код', tipCopy: 'Скопировать конфиг в буфер', tipRemove: 'Удалить клиента', obState: { alive: 'Работает', dead: 'Не отвечает', warn: 'Нет данных' },
     directWarn: 'Сайты увидят адрес этого сервера: это обходит защиту каскада от утечек',
     fallback: 'Если outbound недоступен', fb: { blocked: 'Заблокировать', cascade: 'Через каскад', direct: 'Напрямую' },
     routeNow: 'Сейчас', routeSoon: 'Маршрут клиента появится после обновления менеджера: пока все клиенты идут через каскад.',
-    routeDefault: 'каскад (по умолчанию)', setRoute: 'Маршрут…', filterRoute: 'Маршрут',
-    // каскад
+    setRoute: 'Маршрут…', filterRoute: 'Маршрут',
+    // cascade
     balancer: 'Балансер', modes: { ping: 'По пингу', random: 'Случайно', roundrobin: 'По кругу', load: 'По нагрузке' },
     modeHint: {
       ping: 'Все новые соединения — через самый быстрый живой outbound.', random: 'Новое соединение — на случайный живой outbound.',
@@ -85,10 +86,10 @@ const S = {
     removeObQ: (n) => `Удалить outbound ${n}?`, turnOn: 'Включить', turnOff: 'Выключить',
     cascadeOnQ: 'Включить каскад? Клиенты каскада будут выходить в интернет через outbound\'ы.',
     cascadeOffQ: 'Выключить каскад. Куда отправить клиентов, которые сейчас идут через каскад?',
-    cascadeOffTo: 'Клиенты каскада пойдут', toDirect: 'напрямую с этого сервера',
-    // трафик
+    toDirect: 'напрямую с этого сервера',
+    // traffic
     month: 'Месяц', collectNow: 'Собрать сейчас', noData: 'Нет данных за этот месяц', liveData: 'обновляется вживую', removed: 'удалён', perClient: 'По клиентам',
-    // сервер
+    // server
     services: 'Сервисы',
     svc: {
       switch: 'Сервис', addOther: 'второй сервис', title: 'Сервисы', welcome: 'Добро пожаловать',
@@ -156,7 +157,7 @@ const S = {
     yes: 'Да', no: 'Нет', close: 'Закрыть', done: 'Готово', working: 'Выполняется…', reconnecting: 'Переподключение…',
     job: { restart: 'Перезапуск VPN', start: 'Запуск VPN', stop: 'Остановка VPN', engine: 'Смена движка', restore: 'Восстановление' },
     busyLocked: 'Сервер занят другой операцией (возможно, в терминале)', network: 'Сеть', ok: 'в порядке', notConfigured: 'Сервер ещё не настроен',
-    notConfiguredHint: (p) => `Выполните в терминале: sudo ${p} setup`, version: 'Версия', interface: 'Интерфейс', subnet: 'Подсеть',
+    version: 'Версия', interface: 'Интерфейс', subnet: 'Подсеть',
     forwarding: 'Пересылка', firewall: 'Фаервол', lastCollect: 'Последний сбор', nextCollect: 'Следующий сбор', never: 'никогда',
   },
   en: {
@@ -217,11 +218,11 @@ const S = {
     helpLastCollect: (p) => `When the last snapshot was taken. If it has not updated for long, check the timer: systemctl status ${p}-collect.timer`,
     docs: 'Documentation',
     forgotPassword: (p) => `Forgot the password? Set a new one in the server terminal, no current password needed: ${p} web login`,
-    showQr: 'QR code', copyConfig: 'Copy config', tipQr: 'Show QR code', tipCopy: 'Copy config to clipboard', tipRemove: 'Delete client', obState: { alive: 'Working', dead: 'Not responding', warn: 'No data' },
+    copyConfig: 'Copy config', tipQr: 'Show QR code', tipCopy: 'Copy config to clipboard', tipRemove: 'Delete client', obState: { alive: 'Working', dead: 'Not responding', warn: 'No data' },
     directWarn: 'Sites will see this server\'s address: this bypasses the cascade leak protection',
     fallback: 'If the outbound is unavailable', fb: { blocked: 'Block', cascade: 'Via cascade', direct: 'Direct' },
     routeNow: 'Now', routeSoon: 'Per-client routes arrive with the next manager update: for now every client goes through the cascade.',
-    routeDefault: 'cascade (default)', setRoute: 'Route…', filterRoute: 'Route',
+    setRoute: 'Route…', filterRoute: 'Route',
     balancer: 'Balancer', modes: { ping: 'By ping', random: 'Random', roundrobin: 'Round robin', load: 'By load' },
     modeHint: {
       ping: 'All new connections go through the fastest live outbound.', random: 'Each new connection goes to a random live outbound.',
@@ -233,7 +234,7 @@ const S = {
     removeObQ: (n) => `Remove outbound ${n}?`, turnOn: 'Turn on', turnOff: 'Turn off',
     cascadeOnQ: 'Turn the cascade on? Cascade clients will reach the internet through outbounds.',
     cascadeOffQ: 'Turn the cascade off. Where should clients currently on the cascade go?',
-    cascadeOffTo: 'Cascade clients go', toDirect: 'directly from this server',
+    toDirect: 'directly from this server',
     month: 'Month', collectNow: 'Collect now', noData: 'No data for this month', liveData: 'updated live', removed: 'removed', perClient: 'Per client',
     services: 'Services',
     svc: {
@@ -302,7 +303,7 @@ const S = {
     yes: 'Yes', no: 'No', close: 'Close', done: 'Done', working: 'Working…', reconnecting: 'Reconnecting…',
     job: { restart: 'Restarting the VPN', start: 'Starting the VPN', stop: 'Stopping the VPN', engine: 'Switching engine', restore: 'Restoring' },
     busyLocked: 'The server is busy with another operation (maybe in the terminal)', ok: 'fine', notConfigured: 'The server is not set up yet',
-    notConfiguredHint: (p) => `Run in the terminal: sudo ${p} setup`, version: 'Version', interface: 'Interface', subnet: 'Subnet',
+    version: 'Version', interface: 'Interface', subnet: 'Subnet',
     forwarding: 'Forwarding', firewall: 'Firewall', lastCollect: 'Last collection', nextCollect: 'Next collection', never: 'never',
   },
 }
@@ -330,14 +331,14 @@ export function ago(unix) {
   return rtf.format(-Math.floor(s / 86400), 'day')
 }
 
-// рукопожатие клиента: online < 180 с (как в CLI), recent < суток, иначе never
+// client handshake: online within limits.online_seconds (same as the CLI), recent within a day, else never
 export function hsState(unix) {
   if (!unix) return 'never'
   const s = Date.now() / 1000 - unix
-  return s < 180 ? 'online' : s < 86400 ? 'recent' : 'never'
+  return s < limits.online_seconds ? 'online' : s < 86400 ? 'recent' : 'never'
 }
 
-// тема и язык применяются к <html>
+// theme and language apply to <html>
 const media = matchMedia('(prefers-color-scheme: dark)')
 function applyTheme() {
   const dark = prefs.theme === 'dark' || (prefs.theme === 'auto' && media.matches)

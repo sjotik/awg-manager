@@ -1,7 +1,7 @@
 <script setup>
 import { limits, portOk } from '../limits.js'
 const trialD = () => t('minutes', Math.round(limits.trial_seconds / 60))
-// Сервер → Доступ к панели: режим и порт (пробная смена с откатом) и список IP, с которых панель открывается
+// Server → Panel access: mode and port (trial change with rollback) and the allow list
 import { computed, onMounted, ref, watch } from 'vue'
 import { t } from '../i18n.js'
 import { api } from '../api.js'
@@ -13,13 +13,13 @@ import Help from './Help.vue'
 const info = computed(() => access.info)
 onMounted(loadAccess)
 
-// ----- режим и порт -----
+// ----- mode and port -----
 const mode = ref('public')
 const port = ref('')
 watch(info, (v) => { if (v) { mode.value = v.mode === 'local' ? 'local' : 'public'; port.value = String(v.port || '') } }, { immediate: true })
 const portErr = computed(() => (portOk(port.value) ? '' : t('accessPortBad', limits.port_min, limits.port_max)))
 const modeChanged = computed(() => info.value && (mode.value !== info.value.mode || port.value !== String(info.value.port)))
-const switched = ref(null)                 // { url, until } после пробной смены
+const switched = ref(null)                 // { url, until } after a trial change
 const busy = ref('')
 async function applyMode() {
   if (portErr.value || !modeChanged.value) return
@@ -35,7 +35,7 @@ async function applyMode() {
   if (r) { switched.value = { url: r.web?.url || '', until: r.trial_until }; loadAccess() }
 }
 
-// ----- список IP -----
+// ----- allow list -----
 const allow = ref([])
 const allowNew = ref('')
 watch(info, (v) => { if (v) allow.value = [...v.allow] }, { immediate: true })
@@ -43,7 +43,7 @@ const NET = /^(\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?|[0-9a-fA-F:]{2,39}(\/\d{1,3})?)
 const allowErr = computed(() => (allowNew.value.trim() && !NET.test(allowNew.value.trim()) ? t('allowBad') : ''))
 const allowChanged = computed(() => info.value && allow.value.join(',') !== info.value.allow.join(','))
 const meCovered = computed(() => !allow.value.length || allow.value.some((n) => covers(n, info.value?.client_ip || '')))
-function covers(net, ip) {                 // только IPv4 подсети проверяем здесь; точный ответ даст сервер
+function covers(net, ip) {                 // only IPv4 subnets are checked here; the server gives the exact answer
   const [base, bits = ip.includes(':') ? '128' : '32'] = net.split('/')
   if (ip.includes(':') || base.includes(':')) return base.toLowerCase() === ip.toLowerCase() || bits === '0'
   const n = (s) => s.split('.').reduce((a, x) => (a << 8) + +x, 0) >>> 0

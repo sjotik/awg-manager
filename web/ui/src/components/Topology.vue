@@ -1,6 +1,6 @@
 <script setup>
-// Схема: клиенты → сервер → [балансер → outbound'ы → интернет] и [→ интернет напрямую].
-// Раскладка детерминированная по колонкам; на узкой ширине — вертикальный поток из карточек.
+// Topology: clients → server → [balancer → outbounds → internet] and [→ internet direct].
+// Deterministic column layout; on narrow screens a vertical flow of cards.
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { t, ago, bytes, prefs } from '../i18n.js'
 import { countryName } from './Flag.vue'
@@ -10,7 +10,7 @@ import { session } from '../api.js'
 import { go } from '../router.js'
 import { status, enriched, outbounds, balancer, cascade, obHealth } from '../store.js'
 
-const props = defineProps({ compact: Boolean, onlineOnly: Boolean, maxClients: { type: Number, default: 12 } })
+const props = defineProps({ onlineOnly: Boolean, maxClients: { type: Number, default: 12 } })
 
 const wrap = ref(null)
 const width = ref(1000)
@@ -47,7 +47,7 @@ const model = computed(() => {
   let list = enriched.value
   if (props.onlineOnly) list = list.filter((c) => c.hs === 'online')
 
-  // клиенты отдельными узлами или группами по маршруту
+  // clients as single nodes or grouped by route
   const cat = (c) => {
     const e = c.route.effective
     return e.target === 'outbound' ? `ob:${e.outbound}` : e.target
@@ -72,12 +72,12 @@ const model = computed(() => {
     items.push(...singles)
   }
 
-  const rowC = props.compact ? 40 : 46
-  const rowO = props.compact ? 50 : 62
+  const rowC = 46
+  const rowO = 62
   const top = 46
   const hC = Math.max(1, items.length) * rowC
   const hO = Math.max(1, obs.length) * rowO
-  const inner = Math.max(hC, on || hasCascade ? hO + 70 : 0, props.compact ? 120 : 180)
+  const inner = Math.max(hC, on || hasCascade ? hO + 70 : 0, 180)
   const H = inner + top + 34
   const nodes = []
   const edges = []
@@ -89,7 +89,7 @@ const model = computed(() => {
     tip: { title: t('t.server'), lines: [st.endpoint ? `${st.endpoint}:${st.port}` : '', serviceUp ? t('running') : t('t.stopped')] } }
   nodes.push(server)
 
-  // интернет
+  // internet
   const netVia = hasCascade ? { id: 'net-via', type: 'net', x: COL.net, y: top + (obs.length ? hO / 2 : inner / 2) - (obs.length ? 0 : 30),
     cls: allDead ? 'blocked' : on ? '' : 'off', label: t('t.internet'), sub: t('t.viaOutbounds'),
     tip: { title: t('t.internet'), lines: [allDead ? t('t.allDead') : t('t.viaOutbounds')] } } : null
@@ -98,8 +98,8 @@ const model = computed(() => {
     cls: '', label: t('t.internet'), sub: hasCascade ? t('t.direct') : '',
     tip: { title: t('t.internet'), lines: [t('t.seesServer')] } }
 
-  // балансер и outbound'ы
-  // балансер рисуется только при включённом каскаде: иначе он ни к чему не относится и перекрывает путь «напрямую»
+  // balancer and outbounds
+  // the balancer is drawn only with cascade on, otherwise it belongs to nothing and covers the direct path
   const bal = on ? { id: 'bal', type: 'bal', x: COL.bal, y: top + (obs.length ? hO / 2 : inner / 2),
     cls: !on ? 'off' : allDead ? 'bad' : !observer ? 'warn' : '', label: t('modes.' + mode), to: '/cascade',
     sub: !on ? t('off') : !observer ? t('t.noObserver') : mode === 'random' || mode === 'roundrobin' ? t('t.perConn') : t('t.balancer'),
@@ -130,7 +130,7 @@ const model = computed(() => {
     edges.push({ id: 'e:srv:direct', d: curve(server, netDirect), cls: hasCascade ? 'direct' : 'live', flow: true })
   }
 
-  // клиенты
+  // clients
   items.forEach((it, i) => {
     const y = top + rowC / 2 + i * rowC + (inner - hC) / 2
     let n
@@ -152,7 +152,7 @@ const model = computed(() => {
     const active = it.kind === 'client' ? it.c.hs === 'online' : it.online > 0
     const kind = it.cat.startsWith('ob:') ? 'pin' : it.cat === 'direct' && hasCascade ? 'direct' : it.cat === 'blocked' ? 'dead' : it.cat === 'cascade' && on ? 'casc' : ''
     edges.push({ id: `e:${n.id}`, d: curve(n, server), cls: `${kind} ${active ? 'live' : ''}`, flow: active && kind !== 'dead' })
-    // путь для подсветки
+    // path to highlight
     const ids = [n.id, `e:${n.id}`, 'server']
     if (it.cat === 'cascade' && bal) {
       ids.push('e:srv:bal', 'bal', 'net-via')
@@ -163,7 +163,7 @@ const model = computed(() => {
     } else if (it.cat === 'direct') ids.push('e:srv:direct', 'net-direct')
     n.path = ids
   })
-  // закреплённые: ребро сервер → outbound в обход балансера
+  // pinned: edge server → outbound bypassing the balancer
   const pinned = new Set(items.filter((it) => it.cat.startsWith('ob:')).map((it) => it.cat.slice(3)))
   for (const name of pinned) {
     const o = obNodes[name]
@@ -186,7 +186,7 @@ function leave() { hover.value = null }
 function open(n) { if (n.to) go(n.to, n.query) }
 const hl = (id) => hover.value && hover.value.ids.has(id)
 
-// для вертикального потока
+// for the vertical flow
 const flowClients = computed(() => {
   const l = enriched.value
   return { total: l.length, online: l.filter((c) => c.hs === 'online').length,
@@ -196,7 +196,7 @@ const flowClients = computed(() => {
 
 <template>
   <div ref="wrap" class="topo" :class="{ focus: hover }">
-    <!-- узкая ширина: вертикальный поток -->
+    <!-- narrow: vertical flow -->
     <div v-if="narrow" class="vflow">
       <a class="vnode" href="#/clients">
         <span class="dot" :class="flowClients.online ? 'ok' : ''"></span>
@@ -219,7 +219,7 @@ const flowClients = computed(() => {
       <div class="vnode net" :class="{ blocked: model.allDead }"><b>{{ t('t.internet') }}</b><span class="muted">{{ model.allDead ? t('t.allDead') : model.on ? t('t.viaOutbounds') : t('t.seesServer') }}</span></div>
     </div>
 
-    <!-- схема -->
+    <!-- diagram -->
     <svg v-else :viewBox="`0 0 ${W} ${model.H}`" role="group" :aria-label="t('topology')">
       <g class="cols" aria-hidden="true">
         <text :x="COL.client" y="18" text-anchor="middle" class="label-col">{{ t('clients') }}</text>

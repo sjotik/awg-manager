@@ -1,23 +1,23 @@
-// Общее для экранов: сообщения, подтверждения, несохранённые правки, вызов с обработкой ошибок.
+// Shared by views: toasts, confirmations, unsaved edits, calls with error handling.
 import { reactive, onUnmounted, onMounted } from 'vue'
 import { t } from './i18n.js'
 import { TOAST_MS } from './limits.js'
 
-// ---------- сообщения ----------
+// ---------- toasts ----------
 export const toasts = reactive([])
 let seq = 0
 export function notify(text, err = false) {
   const id = ++seq
   toasts.push({ id, text, err })
-  if (!err) setTimeout(() => dismiss(id), TOAST_MS)       // ошибка висит, пока не закроют
+  if (!err) setTimeout(() => dismiss(id), TOAST_MS)       // errors stay until dismissed
 }
 export function dismiss(id) {
   const i = toasts.findIndex((x) => x.id === id)
   if (i >= 0) toasts.splice(i, 1)
 }
 
-// ---------- подтверждения ----------
-// ask(text, {danger, word, warn, choices, buttons}): word — нужно ввести слово; choices — выбор варианта
+// ---------- confirmations ----------
+// ask(text, {danger, word, warn, choices, buttons}): word must be typed; choices offers options
 export const dialog = reactive({ open: false, text: '', danger: false, word: '', warn: '', choices: null, buttons: null, resolve: null })
 export function ask(text, opts = {}) {
   return new Promise((resolve) => Object.assign(dialog, {
@@ -31,7 +31,7 @@ export function answer(v) {
   r && r(v)
 }
 
-// ---------- несохранённые правки ----------
+// ---------- unsaved edits ----------
 const forms = new Set()          // { dirty(): bool, save(): Promise<bool>, reset() }
 export function useDirtyGuard(form) {
   onMounted(() => forms.add(form))
@@ -42,7 +42,7 @@ export function anyDirty() {
   for (const f of forms) if (f.dirty()) return true
   return false
 }
-// уход со страницы или закрытие формы: Сохранить / Отбросить / Остаться
+// leaving the page or closing a form: Save / Discard / Stay
 export async function confirmLeave(only) {
   const dirty = [...forms].filter((f) => (!only || only.includes(f)) && f.dirty())
   if (!dirty.length) return true
@@ -56,7 +56,7 @@ export async function confirmLeave(only) {
 }
 addEventListener('beforeunload', (e) => { if (anyDirty()) { e.preventDefault(); e.returnValue = '' } })
 
-// ---------- вызов с обработкой ошибок ----------
+// ---------- calls with error handling ----------
 export async function attempt(fn, ok) {
   try {
     const r = await fn()
@@ -67,13 +67,4 @@ export async function attempt(fn, ok) {
     notify(e.key === 'locked' ? t('busyLocked') : e.message, true)
     return null
   }
-}
-
-// ---------- опрос, пока экран открыт и вкладка видна ----------
-export function usePoll(fn, period) {
-  let timer = null
-  const tick = () => { if (!document.hidden) fn() }
-  const vis = () => { if (!document.hidden) fn() }
-  onMounted(() => { fn(); timer = setInterval(tick, period); document.addEventListener('visibilitychange', vis) })
-  onUnmounted(() => { clearInterval(timer); document.removeEventListener('visibilitychange', vis) })
 }

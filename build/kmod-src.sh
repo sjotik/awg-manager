@@ -1,12 +1,12 @@
 #!/bin/bash
 #
-# Исходники модуля ядра AmneziaWG для awg-manager: build/out/kmod-src/ (одни на все архитектуры).
-# Модуль собирается на сервере через DKMS; в пакет кладутся только исходники.
-# Версия закреплена: обновлять вместе с прогоном тестов в виртуальных машинах.
-# Заплатки из kmod-patches/ — исправления, ещё не вошедшие в тег (в каждой указано, откуда она).
+# AmneziaWG kernel module sources for awg-manager: build/out/kmod-src/ (one set for all architectures).
+# The module is built on the server by DKMS; the package ships sources only.
+# Pinned version: bump together with the VM test run.
+# kmod-patches/ holds fixes not yet in the tag (each names its origin).
 set -euo pipefail
 cd "$(dirname "$0")"
-AWG_KMOD_REF="${AWG_KMOD_REF:-4569c4c67f3a57414969260cafbbd04694fbaae0}"          # тег v3.1.20260906
+AWG_KMOD_REF="${AWG_KMOD_REF:-4569c4c67f3a57414969260cafbbd04694fbaae0}"          # tag v3.1.20260906
 AWG_KMOD_TAG="${AWG_KMOD_TAG:-v3.1.20260906}"
 OUT="$PWD/out/kmod-src"
 rm -rf "$OUT" && mkdir -p "$OUT"
@@ -18,10 +18,10 @@ docker run --rm -v "$OUT:/out" -v "$PWD/kmod-patches:/patches:ro" -e REF="$AWG_K
     [ "$(git rev-parse "$TAG^{commit}")" = "$(git rev-parse HEAD)" ] || { echo "$TAG не совпадает с $REF"; exit 1; }
     patches=$(ls /patches/*.patch 2>/dev/null || true)
     for p in $patches; do git apply "$p"; done
-    # тот же набор файлов, что кладёт в /usr/src официальный пакет amneziawg-dkms (make dkms-install)
+    # the same file set the official amneziawg-dkms package puts in /usr/src (make dkms-install)
     make -s -C src DESTDIR=/out DKMSDIR=/ dkms-install >/dev/null
     cp COPYING /out/
-    # своё имя в DKMS: не пересекаемся с пакетом amneziawg-dkms; модуль тот же — amneziawg.ko
+    # own DKMS name, no clash with the amneziawg-dkms package; the module is the same amneziawg.ko
     cat > /out/dkms.conf <<CONF
 PACKAGE_NAME="awg-manager-amneziawg"
 PACKAGE_VERSION="${TAG#v}"

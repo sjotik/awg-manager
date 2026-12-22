@@ -2,7 +2,7 @@
 Description=@TITLE@ cascade balancer (@PKG@)
 Documentation=@HOMEPAGE@
 After=@PKG@-cascade.service
-# каскад включён или выключен, но есть клиенты, закреплённые за outbound'ами (файл ставит сам менеджер)
+# cascade on, or off with clients pinned to outbounds (the manager writes these files)
 ConditionPathExists=|@ROOT@/etc/cascade
 ConditionPathExists=|@ROOT@/etc/cascade-pinned
 
@@ -11,8 +11,8 @@ Type=simple
 ExecStart=@ROOT@/bin/@PKG@ _balancer
 Restart=always
 RestartSec=3
-# состояние наблюдателя (/run/@PKG@/balancer.json): снимается с остановкой службы (cascade off, удаление пакета),
-# переживает перезапуск (обновление пакета, падение)
+# watcher state (/run/@PKG@/balancer.json): removed when the unit stops (cascade off, package removal),
+# kept across restarts (upgrade, crash)
 RuntimeDirectory=@PKG@
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=restart

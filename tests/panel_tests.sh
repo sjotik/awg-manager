@@ -1,11 +1,11 @@
 #!/bin/bash
 #
-# Пакет веб-панели awg-manager-panel: оба порядка установки и управление двумя сервисами из одной панели.
-# Свой одноразовый стенд (сеть vpnm-pnlt): сервер, подставной «GitHub» (http) с релизом текущей версии,
-# подписанным одноразовым тестовым ключом, и клиент панели.
-#   A. сначала панель: панель → включить → поставить и настроить wg и awg из панели, работа с обоими
-#   B. сначала сервис: wg-manager → setup --web public → пакет панели ставится сам из релиза
-#   tests/panel_tests.sh [образ]       KEEP=1 — оставить стенд
+# awg-manager-panel package: both install orders and managing two services from one panel.
+# Own throwaway bed (network vpnm-pnlt): server, fake "GitHub" (http) serving the current release signed
+# with a throwaway test key, and a panel client.
+#   A. panel first: panel → enable → install and set up wg and awg from the panel, use both
+#   B. service first: wg-manager → setup --web public → the panel package installs itself from the release
+#   tests/panel_tests.sh [image]       KEEP=1 keeps the bed
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -54,7 +54,7 @@ docker run --rm -v "$WORK:/w" debian:bookworm-slim bash -c '
     for f in *.deb; do cp "$f" /w/www/bad/assets/ && printf x >> "/w/www/bad/assets/$f"; done
     chmod -R a+rX /w'
 [[ -s "$WORK/test.gpg" ]] && ok "тестовый ключ и подпись" || { bad "ключ"; exit 1; }
-for base in good bad; do      # API релизов: /<base>/latest и /<base>/tags/v<версия>
+for base in good bad; do      # releases API: /<base>/latest and /<base>/tags/v<version>
     {
         printf '{"tag_name":"v%s","html_url":"https://example.com/releases/v%s","assets":[' "$PV" "$PV"
         for f in "${DEBS[@]}" SHA256SUMS SHA256SUMS.asc; do
@@ -70,7 +70,7 @@ docker run -d --name "$SRV-mock" --network "$NET" --ip "$MOCK_IP" -v "$WORK/www:
     python3 -m http.server 8000 >/dev/null
 docker run -d --name "$SRV-cli" --network "$NET" --ip "$CLI_IP" -v "$PWD:/t:ro" python:3.12-slim sleep infinity >/dev/null
 
-boot() {      # чистый сервер: только образ, источник релизов — подставной, ключ — тестовый
+boot() {      # clean server: image only, fake release source, test key
     docker rm -f "$SRV" >/dev/null 2>&1
     docker run -d --name "$SRV" --hostname pnlt --network "$NET" --ip "$SRV_IP" --privileged --cgroupns=host \
         -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock -v "$PWD/..:/repo:ro" -v "$WORK:/w:ro" "$IMAGE" >/dev/null || exit 1
@@ -87,7 +87,7 @@ login() {
 }
 api() { docker exec -e SVC="${SVC:-}" "$SRV-cli" python3 /t/web_client.py "https://$SRV_IP:12345/$WPATH/" "$WUSER" "$WPASS" "$1" "${2:-}"; }
 installed() { srv "dpkg-query -W -f '\${db:Status-Abbrev}' $1 2>/dev/null" | grep -q '^ii'; }
-wait_installed() {   # пакет $1 установлен и служба установки закончила
+wait_installed() {   # package $1 is installed and the install unit has finished
     for _ in $(seq 1 120); do installed "$1" && ! srv "systemctl is-active --quiet $PANEL-update" && return 0; sleep 2; done
     return 1
 }

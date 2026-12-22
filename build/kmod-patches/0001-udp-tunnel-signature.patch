@@ -1,5 +1,5 @@
-# amneziawg-linux-kernel-module PR #265 (коммит 2560c48), issue #259: ядра Ubuntu 7.0.0-38, Proxmox 7.0.14
-# с бэкпортом setup_udp_tunnel_sock(struct sock *) не собирались. Убрать, когда войдёт в тег.
+# amneziawg-linux-kernel-module PR #265 (commit 2560c48), issue #259: Ubuntu 7.0.0-38 and Proxmox 7.0.14 kernels
+# with the setup_udp_tunnel_sock(struct sock *) backport failed to build. Drop once it is in a tag.
 diff --git a/src/compat/compat.h b/src/compat/compat.h
 index 3b8606d7..8e6d593f 100644
 --- a/src/compat/compat.h

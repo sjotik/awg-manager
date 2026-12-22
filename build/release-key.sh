@@ -1,12 +1,12 @@
 #!/bin/bash
 #
-# Ключ подписи релизов — один раз. Ключ — это текст: храните его в менеджере паролей вместе с паролем.
-# На диске ничего не остаётся: gpg работает во временном контейнере (Docker), каталог ключей — в памяти.
+# Release signing key, created once. The key is text: keep it in a password manager with its password.
+# Nothing stays on disk: gpg runs in a throwaway Docker container with the keyring in memory.
 #
-#   build/release-key.sh [ПАРОЛЬ]       создать ключ: выведет текст ключа (сохраните его), открытую часть
-#                                       запишет в packaging/release-key.gpg (закоммитьте — она идёт в пакет)
-#   build/release-key.sh public [КЛЮЧ]  записать открытую часть заново из текста ключа
-# Не переданы — спросит в терминале.
+#   build/release-key.sh [PASSWORD]     create a key: prints the key text (save it) and writes the public
+#                                       part to packaging/release-key.gpg (commit it, it ships in packages)
+#   build/release-key.sh public [KEY]   rewrite the public part from the key text
+# Missing values are asked on the terminal.
 #
 set -euo pipefail
 cd "$(dirname "$0")/.."

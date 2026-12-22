@@ -1,11 +1,11 @@
 #!/bin/bash
 #
-# Обновление из релизов: проверка, подпись, контрольная сумма, установка из панели.
-# Обновляется всё установленное из проекта одной версией: здесь сервис и пакет панели.
-# Свой одноразовый стенд (сеть vpnm-updt): сервер, подставной «GitHub» (http) и клиент панели.
-# «Новая» версия — текущая из пакета с увеличенным последним числом, собирается во временной копии.
-#   tests/update_tests.sh [wg|awg] [образ]     по умолчанию wg (собирается быстро; код обновления общий)
-#   KEEP=1 tests/update_tests.sh               оставить стенд
+# Updates from releases: check, signature, checksum, install from the panel.
+# Everything installed from the project moves to one version: here a service and the panel package.
+# Own throwaway bed (network vpnm-updt): server, fake "GitHub" (http) and a panel client.
+# The "new" version is the package version with the last number bumped, built in a temporary copy.
+#   tests/update_tests.sh [wg|awg] [image]     default wg (builds fast; update code is shared)
+#   KEEP=1 tests/update_tests.sh               keep the bed
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -53,7 +53,7 @@ if [[ $PROTO == awg ]]; then (cd "$WORK/src" && build/build.sh awg "$ARCH" >/dev
 (cd "$WORK/src" && build/build.sh panel >/dev/null 2>&1)
 [[ -s "$WORK/src/dist/$NEW_DEB" && -s "$WORK/src/dist/$NEW_PANEL" ]] && ok "собраны $NEW_DEB, $NEW_PANEL" || { bad "сборка $NV"; exit 1; }
 mkdir -p "$WORK/www/assets" && cp "$WORK/src/dist/$NEW_DEB" "$WORK/src/dist/$NEW_PANEL" "$WORK/www/assets/"
-# два ключа: «автора» (его открытая часть — на сервере) и посторонний
+# two keys: the "author's" (public part on the server) and a stranger's
 docker run --rm -v "$WORK:/w" debian:bookworm-slim bash -c '
     apt-get update -qq >/dev/null && apt-get install -y -qq gnupg >/dev/null 2>&1 || exit 1
     for k in good other; do mkdir -p /w/g-$k && chmod 700 /w/g-$k
@@ -65,7 +65,7 @@ docker run --rm -v "$WORK:/w" debian:bookworm-slim bash -c '
     cp ../assets/'"$NEW_DEB"' /w/www/tampered.deb && printf x >> /w/www/tampered.deb
     chmod -R a+rX /w'
 [[ -s "$WORK/good.gpg" && -s "$WORK/www/assets/SHA256SUMS.asc" ]] && ok "ключи и подпись" || { bad "ключи"; exit 1; }
-# релиз: release VARIANT → /latest (good | unsigned | badsig | tampered | old)
+# release: release VARIANT → /latest (good | unsigned | badsig | tampered | old)
 release() {
     local tag="v$NV" asc="SHA256SUMS.asc" deb="assets/$NEW_DEB"
     case "$1" in old) tag="v$PV" ;; badsig) asc="SHA256SUMS.other" ;; tampered) deb="tampered.deb" ;; esac

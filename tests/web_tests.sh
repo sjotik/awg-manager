@@ -1,9 +1,9 @@
 #!/bin/bash
 #
-# Доступ к веб-панели: список IP, пробная смена режима и порта, подтверждение и откат.
-# Свой одноразовый стенд (контейнер и сеть vpnm-webt): стенд остальных тестов не трогается.
-#   tests/web_tests.sh [awg|wg] [образ]     по умолчанию образ vpnm-server:debian-trixie (tests/env.sh его собирает)
-#   KEEP=1 tests/web_tests.sh               оставить стенд после тестов
+# Web panel access: allow list, trial mode and port change, confirm and rollback.
+# Own throwaway bed (container and network vpnm-webt); other test beds stay untouched.
+#   tests/web_tests.sh [awg|wg] [image]     default image vpnm-server:debian-trixie (built by tests/env.sh)
+#   KEEP=1 tests/web_tests.sh               keep the bed afterwards
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -11,7 +11,7 @@ cd "$(dirname "$0")" || exit 1
 PROTO="${1:-awg}"
 IMAGE="${2:-vpnm-server:debian-trixie}"
 PKG="$PROTO-manager"
-PANEL=awg-manager-panel                 # панель — отдельный пакет; «$PKG web …» передаёт команды ей
+PANEL=awg-manager-panel                 # the panel is a separate package; "$PKG web …" forwards to it
 ROOT="/opt/$PANEL"
 NET=vpnm-webt
 SRV=vpnm-webt
@@ -42,7 +42,7 @@ docker network create --subnet 172.29.0.0/24 "$NET" >/dev/null || exit 1
 docker run -d --name "$SRV" --hostname webt --network "$NET" --ip "$SRV_IP" --privileged --cgroupns=host \
     -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock -v "$PWD/..:/repo:ro" "$IMAGE" >/dev/null || exit 1
 for _ in $(seq 1 60); do srv "systemctl is-system-running" 2>/dev/null | grep -qE "running|degraded" && break; sleep 1; done
-# клиент панели: другой адрес в той же сети, запросы — tests/web_client.py
+# panel client: another address on the same network, requests via tests/web_client.py
 docker run -d --name "$SRV-cli" --network "$NET" --ip "$CLI_IP" -v "$PWD:/t:ro" python:3.12-slim sleep infinity >/dev/null || exit 1
 echo "Пакет: $(basename "$DEB"), образ: $IMAGE"
 
@@ -52,12 +52,12 @@ M setup -y --lang ru --subnet 10.77.0.0/24 --port 51999 --iface eth0 --endpoint 
 M web public --port 12345 --host "$SRV_IP" -y >/dev/null 2>&1
 check "панель включена из интернета на 12345" wait_listen 12345
 
-# запросы к панели с адреса клиента: ВЫЗОВ [путь [json]] → «код json»
+# panel requests from the client address: CALL [path [json]] → "code json"
 creds() { M web login --json </dev/null; }
 J=$(creds)
 WUSER=$(python3 -c "import json,sys; print(json.load(sys.stdin)['user'])" <<< "$J")
 WPASS=$(python3 -c "import json,sys; print(json.load(sys.stdin)['password'])" <<< "$J")
-api() {   # api ПОРТ ПУТЬ [JSON] — вход и один запрос, вывод «код тело»
+api() {   # api PORT PATH [JSON]: log in and send one request, print "code body"
     docker exec "$SRV-cli" python3 /t/web_client.py "https://$SRV_IP:$1/$(conf path)/" "$WUSER" "$WPASS" "$2" "${3:-}"
 }
 reach() { docker exec "$SRV-cli" python3 /t/web_client.py "https://$SRV_IP:$1/$(conf path)/" - - session; }
@@ -120,7 +120,7 @@ out=$(api 23456 "clients/webqr/conf?svc=$SVC_ID"); has "$out" "^200" && has "$ou
 section "пробная смена: откат по таймеру"
 M web public --port 23457 --trial 30 >/dev/null
 check "проба: панель на 23457" wait_listen 23457 10
-srv "systemctl daemon-reload"            # таймер не должен сдвигаться от daemon-reload
+srv "systemctl daemon-reload"            # the timer must not shift on daemon-reload
 sleep 33
 check "не подтвердили: панель вернулась на 23456" wait_listen 23456 10
 eq "$(conf port)" "23456" "не подтвердили: прежний порт в настройках"
@@ -132,7 +132,7 @@ M web confirm >/dev/null
 section "пробная смена: запасной откат панелью (таймер потерян)"
 M web public --port 23458 --trial 30 >/dev/null
 check "проба: панель на 23458" wait_listen 23458 10
-srv "systemctl stop $PANEL-web-rollback.timer"       # как после перезагрузки во время пробы
+srv "systemctl stop $PANEL-web-rollback.timer"       # as after a reboot during a trial
 sleep 40
 check "панель сама откатила на 23457" wait_listen 23457 15
 eq "$(conf port)" "23457" "запасной откат: прежний порт"

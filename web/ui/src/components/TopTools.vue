@@ -1,5 +1,5 @@
 <script setup>
-// Свежесть данных, язык, тема, выход — общие для обеих оболочек
+// Data freshness, language, theme, logout; shared by both shells
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { t, prefs } from '../i18n.js'
 import { logout } from '../api.js'
@@ -7,10 +7,11 @@ import { snap } from '../store.js'
 import { confirmLeave } from '../ui.js'
 import Icon from './Icon.vue'
 import { href } from '../router.js'
+import { CLOCK_TICK_MS } from '../limits.js'
 
 const now = ref(Date.now())
 let timer
-onMounted(() => { timer = setInterval(() => (now.value = Date.now()), 1000) })
+onMounted(() => { timer = setInterval(() => (now.value = Date.now()), CLOCK_TICK_MS) })
 onUnmounted(() => clearInterval(timer))
 const age = computed(() => (snap.at ? Math.max(0, Math.round((now.value - snap.at) / 1000)) : null))
 const stale = computed(() => snap.error || (age.value != null && age.value > 20))

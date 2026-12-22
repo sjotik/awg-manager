@@ -1,16 +1,16 @@
-// Запросы к API панели. Cookie сессии ставит сервер; токен CSRF — в заголовке изменяющих запросов.
+// Panel API requests. The server sets the session cookie; changing requests carry the CSRF token header.
 import { reactive } from 'vue'
 import { prefs } from './i18n.js'
-import { limits, JOB_MAX_MS } from './limits.js'
+import { limits, API_TIMEOUT_MS, JOB_MAX_MS, JOB_POLL_FIRST_MS, JOB_POLL_MAX_MS, JOB_POLL_TIMEOUT_MS, JOB_START_TIMEOUT_MS } from './limits.js'
 
-// Панель — отдельный пакет (awg-manager-panel) и управляет установленными сервисами: svc — выбранный
-// (awg | wg, хранится в браузере), package/cascade/engine — его свойства; services — все с их состоянием.
+// The panel (awg-manager-panel) manages the installed services: svc is the selected one (awg | wg, kept in
+// the browser), package/cascade/engine are its properties; services lists all with their state.
 export const session = reactive({ ready: false, authed: false, csrf: null, panel: '', package: '', cascade: false, engine: false,
   clientIp: '', services: [], svc: localStorage.getItem('svc') || '' })
 
 export const configured = () => session.services.filter((x) => x.configured)
 
-// выбрать сервис: свойства — в session; без выбора — первый настроенный (или первый установленный)
+// select a service into session; default: the first configured (or first installed) one
 export function selectService(id) {
   const list = session.services
   const s = list.find((x) => x.id === id && x.installed) || list.find((x) => x.configured) || list.find((x) => x.installed) || null
@@ -34,10 +34,10 @@ function url(path, params = {}) {
   for (const [k, v] of Object.entries(params)) if (v != null && v !== '') q.set(k, v)
   return `api/${path}?${q}`
 }
-// ссылки на файлы (QR, конфиг, архив) открывает браузер сам, без заголовков — сервис передаётся в адресе
+// file links (QR, config, archive) are opened by the browser without headers, so the service goes in the URL
 export const fileUrl = (path, params) => url(path, { ...(session.svc ? { svc: session.svc } : {}), ...params })
 
-export async function api(path, { method = 'GET', body, params, raw, timeout = 40000 } = {}) {
+export async function api(path, { method = 'GET', body, params, raw, timeout = API_TIMEOUT_MS } = {}) {
   const headers = {}
   if (session.svc) headers['X-Service'] = session.svc
   if (method !== 'GET') headers['X-CSRF-Token'] = session.csrf || ''
@@ -85,22 +85,22 @@ export async function logout() {
   try { await api('logout', { method: 'POST' }) } finally { session.authed = false; session.csrf = null }
 }
 
-// долгая операция: задание на сервере, ждём его итога; сетевые ошибки (VPN перезапускается) — не сбой
+// long operation: a server job, wait for its result; network errors (VPN restarting) are not failures
 export async function runJob(op, { params = {}, body } = {}, onTick) {
-  const { id } = await api('jobs', { method: 'POST', params: { op, ...params }, body, raw: body !== undefined, timeout: 120000 })
+  const { id } = await api('jobs', { method: 'POST', params: { op, ...params }, body, raw: body !== undefined, timeout: JOB_START_TIMEOUT_MS })
   const started = Date.now()
-  let delay = 1000
+  let delay = JOB_POLL_FIRST_MS
   while (Date.now() - started < JOB_MAX_MS) {
     await new Promise((res) => setTimeout(res, delay))
     try {
-      const j = await api(`jobs/${id}`, { timeout: 8000 })
+      const j = await api(`jobs/${id}`, { timeout: JOB_POLL_TIMEOUT_MS })
       onTick && onTick(false)
       if (j.state === 'done') return j.result
       if (j.state === 'failed') throw new ApiError(400, j.error)
     } catch (e) {
       if (e.status && e.status !== 0 && e.status !== 503) throw e
       onTick && onTick(true)
-      delay = Math.min(delay * 2, 10000)
+      delay = Math.min(delay * 2, JOB_POLL_MAX_MS)
     }
   }
   throw new ApiError(0, { error: 'timeout', message: 'timeout' })

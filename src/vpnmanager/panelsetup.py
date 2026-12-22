@@ -1,8 +1,8 @@
-"""Веб-панель со стороны сервиса (awg-manager, wg-manager): панель — отдельный пакет awg-manager-panel.
+"""The web panel as seen from a service (awg-manager, wg-manager); the panel is the awg-manager-panel package.
 
-`<сервис> web …` передаёт команду панели. Если панели нет, а её включают (web local|public, вопрос в setup),
-пакет панели ставится из релиза той же версии: подпись и сумма проверяются, место на диске — тоже (release.py).
-Панель одна на сервер и управляет всеми установленными сервисами; включённую панель setup не трогает.
+`<service> web …` forwards to the panel. Enabling a missing panel (web local|public, or the setup question)
+installs it from the release of the same version, verified like any update (release.py). One panel per server
+manages all installed services; setup leaves an enabled panel alone.
 """
 
 import json
@@ -12,7 +12,7 @@ import subprocess
 from . import __version__, i18n, limits, release, ui
 from .i18n import t
 from .proto import PANEL
-from .util import Fail
+from .util import EXIT_USAGE, Fail
 
 
 def prog() -> str:
@@ -24,7 +24,7 @@ def installed() -> bool:
 
 
 def ensure(ctx):
-    """Поставить пакет панели той же версии, если его нет."""
+    """Install the panel package of the same version if missing."""
     if installed():
         return
     ui.say("panel_installing", __version__)
@@ -32,31 +32,31 @@ def ensure(ctx):
     work = os.path.join(ctx.root, "update")
     debs = release.download(ctx.root, rel, [PANEL.package], work)
     release.check_space(debs)
-    ok, log = release.apply(work, debs, {limits.PANEL_DEFER_ENV: "1"})    # режим и порт выберет setup
+    ok, log = release.apply(work, debs, {limits.PANEL_DEFER_ENV: "1"})    # setup picks mode and port
     if not ok:
         raise Fail("panel_install_failed", log)
 
 
 def run(args, capture=False):
-    """Команда панели; вывод — как есть (или перехваченный JSON при capture)."""
-    argv = [prog(), "--lang", i18n.lang(), *(["--json"] if ui.json_mode() or capture else []), *(["-y"] if ui.yes_mode() else []), *args]
-    r = subprocess.run(argv, capture_output=capture, text=True, stdin=None if ui.interactive() and not capture else subprocess.DEVNULL)
-    return r
+    """Run a panel command; output passes through, or is captured as JSON."""
+    argv = [prog(), "--lang", i18n.lang(), *(["--json"] if ui.json_mode() or capture else []),
+            *(["-y"] if ui.yes_mode() else []), *args]
+    stdin = None if ui.interactive() and not capture else subprocess.DEVNULL
+    return subprocess.run(argv, capture_output=capture, text=True, stdin=stdin, check=False)
 
 
 def state() -> dict:
-    """Состояние панели ({} — пакета нет)."""
+    """Panel state ({} if the package is missing)."""
     if not installed():
         return {}
-    r = run([], capture=True)
     try:
-        return json.loads(r.stdout).get("web") or {}
+        return json.loads(run([], capture=True).stdout).get("web") or {}
     except ValueError:
         return {}
 
 
 def command(ctx, a):
-    """`<сервис> web …` — то же, что `awg-manager-panel …`."""
+    """`<service> web …` = `awg-manager-panel …`."""
     action = a.action or "status"
     args = [action, *(a.args or [])]
     for opt in ("port", "cert", "key", "user", "trial"):
@@ -71,14 +71,14 @@ def command(ctx, a):
             if action == "status" and not ui.json_mode():
                 ui.say("panel_not_installed", ctx.prog)
                 return 0
-            raise Fail("panel_not_installed_err", ctx.prog, code=2)
+            raise Fail("panel_not_installed_err", ctx.prog, code=EXIT_USAGE)
         ensure(ctx)
     return run(args).returncode
 
 
 def setup_ask(ctx, mode=None, port=None):
-    """Вопрос о панели в конце setup. Без терминала и без --web — ничего. Включённую панель не трогаем:
-    она уже управляет этим сервисом. Возвращает состояние панели для JSON setup или None."""
+    """Panel question at the end of setup; nothing without a terminal and --web. An enabled panel is left alone
+    (it already manages this service). → panel state for setup JSON, or None."""
     if mode is None and (not ui.interactive() or ui.yes_mode() or ui.json_mode()):
         return None
     cur = state()
@@ -101,7 +101,7 @@ def setup_ask(ctx, mode=None, port=None):
         return {"mode": "off"}
     try:
         ensure(ctx)
-    except Fail as e:                            # VPN уже настроен — панель можно поставить позже
+    except Fail as e:                            # the VPN is set up; the panel can be installed later
         ui.say("panel_install_later", t(e.key, *e.args_), ctx.prog)
         return {"mode": "off", "error": e.key}
     args = [mode, *(["--port", str(port)] if port else [])]

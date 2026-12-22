@@ -1,9 +1,8 @@
-"""Служебная команда _snapshot: состояние сервера одним JSON для веб-панели.
+"""Internal command _snapshot: server state as one JSON for the web panel.
 
-Собирает то же, что выводят status, list, outbound list и balancer с --json, за один запуск программы:
-панель обновляет обзор раз в несколько секунд, и пять отдельных запусков стоили бы впятеро дороже.
-Части берутся из самих команд (их вывод перехватывается), поэтому снимок никогда не расходится с CLI.
-Ошибка одной части не роняет остальные: на её месте {"error", "message"}.
+Collects the --json output of status, list, outbound list and balancer in one process (the panel polls every
+few seconds). Parts come from the commands themselves, so the snapshot always matches the CLI. A failing part
+does not break the others: it becomes {"error", "message"}.
 """
 
 import io

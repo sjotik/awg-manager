@@ -1,8 +1,8 @@
-"""Клиент веб-панели для tests/web_tests.sh: вход и один запрос к API, вывод «код тело».
+"""Web panel client for tests/web_tests.sh: log in and send one API request, print "code body".
 
-  web_client.py BASE ЛОГИН ПАРОЛЬ ПУТЬ [JSON]    ЛОГИН «-» — без входа (только GET)
-Сервис для его операций — переменная SVC (awg|wg), уходит заголовком X-Service.
-Код 000 — соединение сброшено или не установлено.
+  web_client.py BASE USER PASSWORD PATH [JSON]    USER "-" skips login (GET only)
+The service for service ops comes from SVC (awg|wg) and goes out as the X-Service header.
+Code 000: the connection was reset or never established.
 """
 import http.cookiejar
 import json
@@ -16,7 +16,7 @@ base, user, password, path = sys.argv[1:5]
 body = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else None
 host = base.split("/")[2]
 tls = ssl.create_default_context()
-tls.check_hostname, tls.verify_mode = False, ssl.CERT_NONE       # самоподписанный сертификат стенда
+tls.check_hostname, tls.verify_mode = False, ssl.CERT_NONE       # the bed's self-signed certificate
 opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
                                      urllib.request.HTTPSHandler(context=tls))
 

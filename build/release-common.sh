@@ -1,5 +1,7 @@
 # shellcheck shell=bash
-# Общее для release-key.sh и release-sign.sh: ключ и пароль — из аргументов или с клавиатуры, gpg — в контейнере.
+# Shared by release-key.sh and release-sign.sh: key and password from arguments or the keyboard, gpg in a container.
+
+MIN_PASSWORD_LEN=10
 
 ask_password() {        # ask_password [new]
     [[ -n "${RELEASE_SIGNING_PASSWORD:-}" ]] && return
@@ -8,7 +10,7 @@ ask_password() {        # ask_password [new]
     if [[ "${1:-}" == new ]]; then
         local again; read -rsp "ещё раз: " again; echo >&2
         [[ "$again" == "$RELEASE_SIGNING_PASSWORD" ]] || { echo "пароли не совпали" >&2; exit 1; }
-        [[ ${#RELEASE_SIGNING_PASSWORD} -ge 10 ]] || { echo "пароль короче 10 символов" >&2; exit 1; }
+        [[ ${#RELEASE_SIGNING_PASSWORD} -ge $MIN_PASSWORD_LEN ]] || { echo "пароль короче $MIN_PASSWORD_LEN символов" >&2; exit 1; }
     fi
 }
 
@@ -24,8 +26,8 @@ ask_key() {
     done
 }
 
-# run_gpg 'команды' [каталог для /w]: временный контейнер, ключи в памяти (tmpfs); секреты передаются в него
-# переменными окружения docker (-e ИМЯ без значения), а не в командной строке
+# run_gpg 'commands' [dir for /w]: throwaway container, keys in memory (tmpfs); secrets go in as docker
+# environment variables (-e NAME without a value), never on the command line
 run_gpg() {
     local mount=()
     [[ -n "${2:-}" ]] && mount=(-v "$2:/w")

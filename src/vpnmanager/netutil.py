@@ -1,46 +1,36 @@
-"""IP-адреса и подсети."""
+"""IP addresses and subnets."""
 
 import ipaddress
+import itertools
 import re
+
+SUBNET_PREFIX = (16, 28)        # allowed VPN subnet sizes
+_IPV4 = r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})"
+
+
+def parse_ipv4(s: str):
+    """Dotted IPv4 (leading zeros allowed) → IPv4Address or None."""
+    m = re.fullmatch(_IPV4, s.strip())
+    octets = [int(x, 10) for x in m.groups()] if m else [256]
+    return None if any(o > 255 for o in octets) else ipaddress.IPv4Address(".".join(map(str, octets)))
 
 
 def parse_subnet(s: str):
-    """10.66.66.0/24 → IPv4Network; префикс /16../28, без хостовой части. Ведущие нули допускаются."""
-    s = s.strip()
-    m = re.fullmatch(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})/(\d{1,2})", s)
-    if not m:
-        return None
-    octets = [int(x, 10) for x in m.groups()[:4]]
-    pfx = int(m.group(5), 10)
-    if any(o > 255 for o in octets) or not 16 <= pfx <= 28:
+    """10.66.66.0/24 → IPv4Network; prefix within SUBNET_PREFIX, no host bits."""
+    addr, _, pfx = s.strip().partition("/")
+    ip = parse_ipv4(addr)
+    if ip is None or not pfx.isdigit() or len(pfx) > 2 or not SUBNET_PREFIX[0] <= int(pfx) <= SUBNET_PREFIX[1]:
         return None
     try:
-        return ipaddress.IPv4Network(f"{'.'.join(map(str, octets))}/{pfx}", strict=True)
+        return ipaddress.IPv4Network(f"{ip}/{int(pfx)}", strict=True)
     except ValueError:
         return None
 
 
-def parse_ipv4(s: str):
-    s = s.strip()
-    m = re.fullmatch(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})", s)
-    if not m:
-        return None
-    octets = [int(x, 10) for x in m.groups()]
-    if any(o > 255 for o in octets):
-        return None
-    return ipaddress.IPv4Address(".".join(map(str, octets)))
-
-
 def parse_dns(s: str):
-    """«1.1.1.1, 8.8.8.8» → ['1.1.1.1', '8.8.8.8'] или None."""
-    parts = [p for p in re.split(r"[,\s]+", s.strip()) if p]
-    out = []
-    for p in parts:
-        ip = parse_ipv4(p)
-        if ip is None:
-            return None
-        out.append(str(ip))
-    return out or None
+    """"1.1.1.1, 8.8.8.8" → ['1.1.1.1', '8.8.8.8'], None if any entry is invalid."""
+    ips = [parse_ipv4(p) for p in re.split(r"[,\s]+", s.strip()) if p]
+    return None if not ips or None in ips else [str(ip) for ip in ips]
 
 
 def valid_endpoint(s: str) -> bool:
@@ -48,20 +38,17 @@ def valid_endpoint(s: str) -> bool:
 
 
 def first_free_ip(net, used: set):
-    """Первый свободный адрес; первый адрес сети — сервер."""
-    for host in list(net.hosts())[1:]:
-        if str(host) not in used:
-            return str(host)
-    return None
+    """First free host address; the first one belongs to the server."""
+    return next((str(h) for h in itertools.islice(net.hosts(), 1, None) if str(h) not in used), None)
 
 
 def ips_of(allowed: str):
-    """Список адресов из AllowedIPs: '10.0.0.2/32, fd00::2/128' → ['10.0.0.2/32', 'fd00::2/128']."""
+    """AllowedIPs string → list: '10.0.0.2/32, fd00::2/128' → ['10.0.0.2/32', 'fd00::2/128']."""
     return [x.strip() for x in allowed.split(",") if x.strip()]
 
 
 def host_ipv4s(ips):
-    """IPv4-адреса хостов (/32) из списка AllowedIPs — для учёта занятых адресов."""
+    """IPv4 addresses covered by AllowedIPs entries, to know which addresses are taken."""
     out = set()
     for x in ips:
         try:
@@ -69,5 +56,5 @@ def host_ipv4s(ips):
         except ValueError:
             continue
         if n.version == 4:
-            out.add(str(n.network_address)) if n.prefixlen == 32 else out.update(str(h) for h in n)
+            out.update(str(h) for h in n)
     return out

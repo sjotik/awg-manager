@@ -1,9 +1,8 @@
 #!/bin/bash
 #
-# firewalld в виртуальной машине (в контейнере он зависает на D-Bus): менеджер сам открывает порт
-# и разрешает пересылку, клиент выходит в интернет, после перезапуска firewalld всё на месте,
-# apt remove убирает правила.
-#   tests/vm/firewall_vm_tests.sh awg|wg [образ.qcow2]
+# firewalld in a VM (it hangs on D-Bus in containers): the manager opens the port and allows forwarding,
+# the client reaches the internet, everything survives a firewalld restart, apt remove drops the rules.
+#   tests/vm/firewall_vm_tests.sh awg|wg [image.qcow2]
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -28,7 +27,7 @@ vm()   { ./vm.sh ssh "$1"; }
 ./vm.sh down; ./vm.sh up "$IMG" || { echo "ВМ не поднялась"; exit 1; }
 [[ -n "${KEEP:-}" ]] || trap './vm.sh down' EXIT
 vm "cat > /root/$(basename "$DEB")" < "$DEB"
-extra="wireguard-tools"     # wg: движок; awg: выходной сервер каскада в netns
+extra="wireguard-tools"     # wg: the engine; awg: cascade exit server in a netns
 vm "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq /root/$(basename "$DEB") firewalld curl $extra >/dev/null 2>&1; systemctl enable --now firewalld >/dev/null 2>&1"
 vm 'cat > /root/netns.sh <<EOF
 ip netns add cli 2>/dev/null
@@ -50,7 +49,7 @@ client_up() {
         ip netns exec cli $QUICK up /root/c.conf >/dev/null 2>&1"
 }
 handshake() { vm "ip netns exec cli ping -c 2 -W 3 -q 10.66.66.1 >/dev/null 2>&1; $TOOL show $IFACE latest-handshakes | awk '{s+=\$2} END {exit !(s > 0)}'"; }
-no_far() {      # клиент не достаёт — но сама команда в ВМ выполнилась (иначе отрицание прошло бы ложно)
+no_far() {      # the client cannot reach it, yet the command did run in the VM (else the negation would pass falsely)
     local r; r=$(vm "ip netns exec cli curl -s -m 8 -o /dev/null -w '%{http_code}' http://198.18.0.1/; echo \" rc=\$?\"")
     [[ $r == *rc=* && $r != 200* ]]
 }
@@ -79,8 +78,8 @@ client_up alice
 check "после перезапуска firewalld всё работает" internet
 
 if [[ $PROTO == awg ]]; then
-# выход каскада — WireGuard в netns exit (10.210.0.2), «интернет» за ним — 198.18.0.1 там же: сервер сам до
-# 198.18.0.1 не достаёт (маршрута нет, ушло бы в WAN), клиент дотягивается только через outbound
+# cascade exit: WireGuard in netns exit (10.210.0.2) with the "internet" 198.18.0.1 behind it; the server
+# cannot reach 198.18.0.1 itself (no route, it would go to WAN), the client only through the outbound
 section "Каскад через firewalld"
 vm 'set -e; ip netns add exit; ip link add vex0 type veth peer name vex1; ip link set vex1 netns exit
     ip addr add 10.210.0.1/24 dev vex0; ip link set vex0 up

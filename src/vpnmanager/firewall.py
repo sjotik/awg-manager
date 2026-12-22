@@ -1,10 +1,9 @@
-"""Фаервол: ufw и firewalld настраиваются сами; ручные правила nftables/iptables только проверяются.
+"""Firewall: ufw and firewalld are configured automatically; hand-written nftables/iptables rules are only checked.
 
-Что мешает VPN, определяется по фактическим правилам ядра, а не по установленным программам:
-цепочка входящих или пересылаемых пакетов с политикой drop (или с безусловным drop в конце),
-в которой нет разрешения для нашего UDP-порта или интерфейса. В чужие таблицы и файлы правил
-менеджер не пишет: при перезагрузке правил из файла вставка пропала бы и VPN сломался бы молча.
-Вместо этого setup и status показывают готовые строки, что и куда добавить.
+Blockers are found in the live kernel rules, not by installed tools: an input or forward chain with a drop
+policy (or an unconditional final drop) that does not allow our UDP port or interface. The manager never
+writes into foreign tables or rule files (a reload from file would silently drop the insert); setup and
+status print ready-made lines to add instead.
 """
 
 import json
@@ -15,14 +14,16 @@ from . import system, ui
 from .i18n import t
 from .util import run, run_ok
 
+JUMP_DEPTH = 8          # how deep to follow jump/goto between chains
 
-# ---------- какой фаервол управляем сами ----------
+
+# ---------- firewall managed by us ----------
 def firewalld_active() -> bool:
     return bool(shutil.which("firewall-cmd")) and run_ok(["firewall-cmd", "--state"])
 
 
 def manager() -> str:
-    """firewalld | ufw | '' — фаервол, правила которого менеджер ставит сам."""
+    """firewalld | ufw | '': the firewall whose rules the manager sets itself."""
     if firewalld_active():
         return "firewalld"
     if system.ufw_present():
@@ -31,7 +32,7 @@ def manager() -> str:
 
 
 def add(ctx, port, wan, quiet=False):
-    """Открыть порт и пересылку в управляемом фаерволе. quiet — из postinst: без сообщений и ошибок."""
+    """Open the port and forwarding in the managed firewall. quiet (postinst): no messages or errors."""
     m = manager()
     if m == "ufw":
         system.ufw_add(ctx, port, wan, quiet=quiet)
@@ -44,22 +45,22 @@ def add(ctx, port, wan, quiet=False):
 
 
 def drop(ctx, port, wan):
-    """Снять свои правила из ufw и firewalld (из какого есть)."""
+    """Remove our rules from ufw and/or firewalld."""
     system.ufw_drop(ctx, port, wan)
     if port and firewalld_active():
         _firewalld(["--remove-port", f"{port}/udp"], ["--zone", "trusted", "--remove-interface", ctx.iface])
 
 
 def _firewalld(*changes):
-    # --permanent переживает перезагрузку, --reload применяет; trusted-зона пропускает пересылку из awg0/wg0
+    # --permanent survives reboot, --reload applies; the trusted zone passes forwarding from awg0/wg0
     for ch in changes:
         run(["firewall-cmd", "--permanent", "-q", *ch], check=False)
     run(["firewall-cmd", "-q", "--reload"], check=False)
 
 
-# ---------- проверка ручных правил ----------
+# ---------- checking hand-written rules ----------
 def blockers(ctx, port) -> list:
-    """Цепочки, которые не пропустят VPN: [{"family","table","chain","hook","what": input|forward, "hint": [...]}]."""
+    """Chains that block the VPN: [{"kind", "family", "table", "chain", "what": input|forward, "hint"}]."""
     ours = (ctx.proto.nft_prefix + "-",)
     m = manager()
     ufw_on = m == "ufw" and "Status: active" in run(["ufw", "status"], check=False)
@@ -70,7 +71,7 @@ def blockers(ctx, port) -> list:
         if table.startswith(ours) or (m == "firewalld" and table == "firewalld"):
             continue
         if ufw_on and fam in ("ip", "ip6") and table == "filter":
-            continue        # таблицы iptables-nft, которыми управляет ufw: там свои правила (status проверяет их)
+            continue        # iptables-nft tables managed by ufw (status checks ufw itself)
         if not ch["drops"]:
             continue
         rules = _expand(ch, all_rules)
@@ -83,7 +84,7 @@ def blockers(ctx, port) -> list:
 
 
 def _nft_chains() -> tuple:
-    """(базовые цепочки input/forward, правила всех цепочек по (семейство, таблица, цепочка))."""
+    """(base input/forward chains, rules of every chain by (family, table, chain))."""
     try:
         data = json.loads(run(["nft", "-j", "list", "ruleset"], check=False) or "{}")
     except ValueError:
@@ -107,11 +108,10 @@ def _nft_chains() -> tuple:
 
 
 def _expand(ch, all_rules, depth=0, seen=None) -> list:
-    """Правила цепочки вместе с правилами цепочек, куда она переходит (jump/goto): например,
-    FORWARD → DOCKER-USER у Docker, где и надо разрешать пересылку."""
+    """Chain rules plus rules of chains it jumps to (e.g. Docker's FORWARD → DOCKER-USER)."""
     seen = seen if seen is not None else set()
     key = (ch["family"], ch["table"], ch["name"])
-    if key in seen or depth > 8:
+    if key in seen or depth > JUMP_DEPTH:
         return []
     seen.add(key)
     out = []
@@ -125,12 +125,12 @@ def _expand(ch, all_rules, depth=0, seen=None) -> list:
     return out
 
 
-def _accepts(expr) -> bool:
-    return any("accept" in e for e in expr)
-
-
-def _matches(expr, pred) -> bool:
-    return any("match" in e and pred(e["match"]) for e in expr)
+def _allows(rules, left_ok, value) -> bool:
+    """Some accepting rule matches `left == value` (or value in a set/range) with left_ok(left)."""
+    def hit(m):
+        left = m.get("left")
+        return m.get("op") in ("==", "in") and isinstance(left, dict) and left_ok(left) and _right_has(m.get("right"), value)
+    return any(any("accept" in e for e in r) and any("match" in e and hit(e["match"]) for e in r) for r in rules)
 
 
 def _right_has(right, value) -> bool:
@@ -143,29 +143,20 @@ def _right_has(right, value) -> bool:
 
 
 def _allows_port(rules, port) -> bool:
-    port = int(port)
-
-    def pred(m):
-        left = m.get("left", {})
-        return (m.get("op") in ("==", "in") and isinstance(left, dict)
-                and left.get("payload", {}).get("field") == "dport"
-                and left.get("payload", {}).get("protocol") in ("udp", "th")
-                and _right_has(m.get("right"), port))
-    return any(_accepts(r) and _matches(r, pred) for r in rules)
+    def udp_dport(left):
+        p = left.get("payload", {})
+        return p.get("field") == "dport" and p.get("protocol") in ("udp", "th")
+    return _allows(rules, udp_dport, int(port))
 
 
 def _allows_iface(rules, iface) -> bool:
-    def pred(m):
-        left = m.get("left", {})
-        return (m.get("op") in ("==", "in") and isinstance(left, dict)
-                and left.get("meta", {}).get("key") in ("iifname", "iif") and _right_has(m.get("right"), iface))
-    return any(_accepts(r) and _matches(r, pred) for r in rules)
+    return _allows(rules, lambda left: left.get("meta", {}).get("key") in ("iifname", "iif"), iface)
 
 
 def _entry(ch, what, port, iface) -> dict:
     fam, table, name = ch["family"], ch["table"], ch["name"]
     if fam in ("ip", "ip6") and table == "filter" and name.isupper():
-        # таблица iptables-nft: правят её командами iptables
+        # an iptables-nft table: edited with iptables commands
         hint = _iptables_hint(what, port, iface, docker=_has_chain(fam, table, "DOCKER-USER") and what == "forward")
         kind = "iptables"
     else:
@@ -192,7 +183,7 @@ def _iptables_hint(what, port, iface, docker=False) -> dict:
 
 
 def _legacy_blockers(port, iface) -> list:
-    """Старый iptables (legacy) — правила не видны в nft."""
+    """Legacy iptables: its rules are invisible to nft."""
     if not shutil.which("iptables-legacy"):
         return []
     out = []
@@ -209,8 +200,7 @@ def _legacy_blockers(port, iface) -> list:
 
 
 def warn_blockers(found):
-    """Предупреждение с готовыми строками для каждой мешающей цепочки — целиком в stderr,
-    чтобы строки подсказки не перемешивались с предупреждением."""
+    """Warning with ready-made lines per blocking chain, all on stderr so hints and warnings stay in order."""
     def err(text):
         print(text, file=sys.stderr, flush=True)
     for b in found:

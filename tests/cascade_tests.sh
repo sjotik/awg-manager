@@ -1,26 +1,26 @@
 #!/bin/bash
 #
-# Каскад awg-manager на стенде: сервер, два клиента, три выхода (ob1, ob2 — AmneziaWG, ob3 — WireGuard),
-# «интернет» 172.31.0.20. Каскад и прямой выход, режимы балансера, падение и возврат выхода, блокировка без
-# утечки, перенос UDP и обрыв TCP мёртвого выхода, MTU, самовосстановление правил, маршруты клиентов (direct,
-# закрепление, резерв, --check), перезагрузка, обновление, remove/purge, backup/restore, cascade off --to.
-#   tests/cascade_tests.sh [образ]     по умолчанию debian:trixie
-#   KEEP=1 tests/cascade_tests.sh      оставить стенд после тестов
+# awg-manager cascade on a test bed: server, two clients, three exits (ob1, ob2 AmneziaWG, ob3 WireGuard),
+# "internet" 172.23.0.20. Cascade and direct exit, balancer modes, exit loss and return, blocking without leaks,
+# UDP moving and TCP reset on a dead exit, MTU, rule self-healing, client routes (direct, pinning, fallback,
+# --check), reboot, upgrade, remove/purge, backup/restore, cascade off --to.
+#   tests/cascade_tests.sh [image]     default debian:trixie
+#   KEEP=1 tests/cascade_tests.sh      keep the bed afterwards
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 
-# shellcheck disable=SC2034  # PROTO читает common.sh
+# shellcheck disable=SC2034  # PROTO is read by common.sh
 PROTO=awg
 BASE="${1:-debian:trixie}"
 PKG=awg-manager
 ROOT=/opt/$PKG
-SRV_IP=172.30.0.10      # адрес сервера для клиентов
-SRV_OUT=172.31.0.10     # адрес сервера, который видит «интернет» (прямой выход)
-NET_IP=172.31.0.20
-SILENT=198.51.100.9                             # отвечать некому: соединение остаётся new
-OB_IP=(- 172.31.0.41 172.31.0.42 172.31.0.43)
-OB_IF=(- awg0 awg0 wg0) # интерфейс сервера на выходе
+SRV_IP=172.22.0.10      # server address for clients
+SRV_OUT=172.23.0.10     # server address seen by the "internet" (direct exit)
+NET_IP=172.23.0.20
+SILENT=198.51.100.9                             # nobody answers: the connection stays new
+OB_IP=(- 172.23.0.41 172.23.0.42 172.23.0.43)
+OB_IF=(- awg0 awg0 wg0) # server interface on each exit
 # shellcheck source=common.sh
 source ./common.sh
 
@@ -32,23 +32,23 @@ eq()   { [[ "$1" == "$2" ]] && ok "$3" || bad "$3" "ожидалось: [$2], п
 has()  { grep -q -- "$2" <<< "$1"; }
 section(){ printf '\n\033[1m== %s [%s]\033[0m\n' "$1" "$(date +%H:%M:%S)"; }
 
-srv()  { docker exec -i vpnm-server bash -c "$1"; }
-M()    { docker exec -i vpnm-server "$PKG" "$@"; }
-cli()  { local c=$1; shift; docker exec -i "vpnm-client$c" bash -c "$1"; }
-obx()  { local n=$1; shift; docker exec -i "vpnm-ob$n" bash -c "$1"; }
-# wait_for СЕКУНД КОМАНДА...: ждать, пока команда не станет истинной
+srv()  { docker exec -i vpnt-server bash -c "$1"; }
+M()    { docker exec -i vpnt-server "$PKG" "$@"; }
+cli()  { local c=$1; shift; docker exec -i "vpnt-client$c" bash -c "$1"; }
+obx()  { local n=$1; shift; docker exec -i "vpnt-ob$n" bash -c "$1"; }
+# wait_for SECONDS COMMAND...: wait until the command succeeds
 wait_for() { local t=$1; shift; for _ in $(seq 1 "$t"); do "$@" && return 0; sleep 1; done; "$@"; }
 
-# откуда клиент вышел в интернет: ob1|ob2|ob3|direct|none (нет ответа)
+# where the client reached the internet from: ob1|ob2|ob3|direct|none (no reply)
 exit_of() {
-    local a; a=$(docker exec "vpnm-client$1" curl -s -m "${2:-4}" "http://$NET_IP:8000/ip")
+    local a; a=$(docker exec "vpnt-client$1" curl -s -m "${2:-4}" "http://$NET_IP:8000/ip")
     case "$a" in
         "${OB_IP[1]}") echo ob1 ;; "${OB_IP[2]}") echo ob2 ;; "${OB_IP[3]}") echo ob3 ;;
         "$SRV_OUT") echo direct ;; *) echo none ;;
     esac
 }
-# распределение N запросов клиента: «ob1=… ob2=… ob3=… direct=… none=…»; третий аргумент — таймаут запроса
-spread() {      # без ассоциативных массивов: /bin/bash на macOS — 3.2
+# spread of N client requests: "ob1=… ob2=… ob3=… direct=… none=…"; the third argument is the request timeout
+spread() {      # no associative arrays: /bin/bash on macOS is 3.2
     local out="" x
     for _ in $(seq 1 "$2"); do out+="$(exit_of "$1" "${3:-4}")"$'\n'; done
     for x in ob1 ob2 ob3 direct none; do printf '%s=%s ' "$x" "$(grep -cx "$x" <<< "$out")"; done
@@ -57,11 +57,11 @@ cnt() { grep -o "$2=[0-9]*" <<< "$1" | cut -d= -f2; }          # cnt "$spread" o
 client_ok() { [[ $(exit_of "$1") == ob[123] ]]; }
 direct_ok() { [[ $(exit_of "$1" 3) == direct ]]; }
 connect() {
-    docker exec vpnm-server cat "$ROOT/clients/$2.conf" | grep -v '^DNS' \
-        | docker exec -i "vpnm-client$1" bash -c 'cat > /etc/amnezia/amneziawg/awg0.conf; chmod 600 /etc/amnezia/amneziawg/awg0.conf'
-    docker exec "vpnm-client$1" bash -c 'awg-quick down awg0 >/dev/null 2>&1; WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go WG_SUDO=1 awg-quick up awg0 >/dev/null 2>&1'
+    docker exec vpnt-server cat "$ROOT/clients/$2.conf" | grep -v '^DNS' \
+        | docker exec -i "vpnt-client$1" bash -c 'cat > /etc/amnezia/amneziawg/awg0.conf; chmod 600 /etc/amnezia/amneziawg/awg0.conf'
+    docker exec "vpnt-client$1" bash -c 'awg-quick down awg0 >/dev/null 2>&1; WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go WG_SUDO=1 awg-quick up awg0 >/dev/null 2>&1'
 }
-# поле outbound'а obN из outbound list --json (None — null); поле cascade --json
+# field of outbound obN from outbound list --json (None for null); field of cascade --json
 ob_field() { M outbound list --json | python3 -c "import json,sys; print(next(o['$2'] for o in json.load(sys.stdin)['outbounds'] if o['iface']=='ob$1'))"; }
 casc() { M cascade --json | python3 -c "import json,sys; print(json.load(sys.stdin)['cascade'].get('$1'))"; }
 alive_is() { [[ $(ob_field "$1" alive) == "$2" ]]; }           # alive_is 2 True
@@ -69,35 +69,35 @@ alive_count() { [[ $(casc outbounds_alive) == "$1" ]]; }
 selected_is() { [[ $(casc selected) == "$1" ]]; }
 share_below() { local v; v=$(ob_field "$1" share_pct); [[ $v =~ ^[0-9]+$ ]] && (( v < $2 )); }
 probe_via() { [[ $(srv "python3 -c \"import json; print(json.load(open('/run/$PKG/balancer.json'))['outbounds']['$1']['via'])\"") == "$2" ]]; }
-# выход «пропал»: userspace AmneziaWG — пауза контейнера, WireGuard в ядре — интерфейс вниз (пауза не трогает ядро)
-ob_down() { if [[ ${OB_IF[$1]} == wg0 ]]; then obx "$1" "ip link set wg0 down"; else docker pause "vpnm-ob$1" >/dev/null; fi; }
-ob_up()   { if [[ ${OB_IF[$1]} == wg0 ]]; then obx "$1" "ip link set wg0 up; ip route replace 10.201.$1.0/24 dev wg0"; else docker unpause "vpnm-ob$1" >/dev/null; fi; }
+# exit "lost": userspace AmneziaWG pauses the container, kernel WireGuard downs the interface (pause leaves the kernel)
+ob_down() { if [[ ${OB_IF[$1]} == wg0 ]]; then obx "$1" "ip link set wg0 down"; else docker pause "vpnt-ob$1" >/dev/null; fi; }
+ob_up()   { if [[ ${OB_IF[$1]} == wg0 ]]; then obx "$1" "ip link set wg0 up; ip route replace 10.201.$1.0/24 dev wg0"; else docker unpause "vpnt-ob$1" >/dev/null; fi; }
 delay()   { obx "$1" "tc qdisc replace dev eth0 root netem delay ${2}ms" || bad "tc netem на ob$1 (нужен модуль ядра sch_netem)"; }
 nodelay() { obx "$1" "tc qdisc del dev eth0 root 2>/dev/null; true"; }
-leftovers() {   # следы каскада в системе; «END» без ничего перед ним — чисто (и команда действительно выполнилась)
+leftovers() {   # cascade leftovers; a bare "END" means clean (and that the command really ran)
     srv "nft list tables | grep -q awgm-cascade && echo table; ip rule | grep -qE 'lookup 1[0-9][0-9] ' && echo rule
          ip -o link | grep -qE ' ob[0-9]+[:@]' && echo iface; ufw status | grep -qE ' ob[0-9]+ ' && echo ufw
          systemctl list-units --all --no-legend '$PKG-balancer*' '$PKG-cascade*' '$PKG-outbound@*' | grep -v not-found | grep -q . && echo units
          [ -e /run/$PKG ] && echo run; echo END" | tr '\n' ' '
 }
-# метка выхода (1..3) у установленного TCP-соединения клиента к «интернету»; пусто — не нашлось
+# exit mark (1..3) of the client's established TCP connection to the "internet"; empty if none
 tcp_ob() {
     local m; m=$(srv "conntrack -L -p tcp --dport 8000 -s 10.66.66.2 --state ESTABLISHED 2>/dev/null | grep -o 'mark=[0-9]*' | head -1" | cut -d= -f2)
     [[ $m =~ ^[0-9]+$ ]] && (( m > 0 )) && echo $(( m >> 24 ))
 }
-# долгая загрузка клиента 1 (50 МБ со скоростью $1) в фоне: /tmp/dl — «размер rc=код»
+# long background download on client 1 (50 MB at rate $1): /tmp/dl holds "size rc=code"
 download() {
     srv "conntrack -D -p tcp --dport 8000 -s 10.66.66.2 >/dev/null 2>&1; true"
     cli 1 "rm -f /tmp/dl; ( (curl -s --limit-rate $1 -o /dev/null -w '%{size_download}' http://$NET_IP:8000/bytes/52428800 > /tmp/dl 2>&1; echo \" rc=\$?\" >> /tmp/dl) & )"
 }
-# долгая отправка с клиента 1 (50 МБ со скоростью $1): клиент сам шлёт данные — сброс TCP мёртвого выхода
+# long upload from client 1 (50 MB at rate $1): the client sends data, so a dead exit's TCP reset shows
 upload() {
     srv "conntrack -D -p tcp --dport 8000 -s 10.66.66.2 >/dev/null 2>&1; true"
     cli 1 "rm -f /tmp/dl; ( (head -c 52428800 /dev/zero | curl -s --limit-rate $1 --data-binary @- -o /dev/null -w '%{size_upload}' http://$NET_IP:8000/up > /tmp/dl 2>&1; echo \" rc=\$?\" >> /tmp/dl) & )"
 }
 dl_done_full() { [[ $(cli 1 "cat /tmp/dl") == "52428800 rc=0" ]]; }
 dl_broken() { local r; r=$(cli 1 "cat /tmp/dl"); [[ $r == *rc=* && $r != *rc=0 ]]; }
-# UDP-поток клиента 1 с постоянного порта: каждые 0,2 с запрос, ответ «интернета» — адрес выхода; /tmp/udp — по строке
+# UDP stream from client 1 on a fixed port: a request every 0.2 s, the "internet" replies with the exit address; one line each in /tmp/udp
 udp_start() {
     cli 1 "pkill -f udpflow.py; rm -f /tmp/udp; true"
     cli 1 "cat > /tmp/udpflow.py" <<'PY'
@@ -105,23 +105,23 @@ import socket, time
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(0.2); s.bind(("0.0.0.0", 0))
 with open("/tmp/udp", "a", buffering=1) as f:
     while True:
-        s.sendto(b"x", ("172.31.0.20", 9000))
+        s.sendto(b"x", ("172.23.0.20", 9000))
         try:
             f.write(s.recvfrom(64)[0].decode() + "\n")
         except OSError:
             f.write("-\n")
         time.sleep(0.2)
 PY
-    docker exec -d vpnm-client1 python3 /tmp/udpflow.py
+    docker exec -d vpnt-client1 python3 /tmp/udpflow.py
 }
-# два пакета разом с одного порта (как запросы A и AAAA у DNS), 20 раз с новых портов: сколько раз ответ пришёл на оба
+# two packets at once from one port (like DNS A and AAAA), 20 times from new ports: how often both got replies
 udp_pairs() {
     cli 1 "python3 -c '
 import socket
 ok = 0
 for _ in range(20):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(1); s.bind((\"0.0.0.0\", 0))
-    s.sendto(b\"a\", (\"172.31.0.20\", 9000)); s.sendto(b\"b\", (\"172.31.0.20\", 9000))
+    s.sendto(b\"a\", (\"172.23.0.20\", 9000)); s.sendto(b\"b\", (\"172.23.0.20\", 9000))
     try:
         s.recv(64); s.recv(64); ok += 1
     except OSError:
@@ -129,10 +129,10 @@ for _ in range(20):
     s.close()
 print(ok)'"
 }
-# соединение клиента 1 без ответа (команда $2, протокол $1): номера всех выходов, через которые оно шло за ~8 с
+# unanswered connection from client 1 (command $2, protocol $1): every exit it used within ~8 s
 silent_exits() {
     srv "conntrack -D -d $SILENT >/dev/null 2>&1; true"
-    docker exec -d vpnm-client1 bash -c "$2"
+    docker exec -d vpnt-client1 bash -c "$2"
     srv "for _ in \$(seq 1 80); do conntrack -L -p $1 -d $SILENT 2>/dev/null | grep -o 'mark=[0-9]*'; sleep 0.1; done | sort -u | cut -d= -f2" \
         | while read -r m; do echo $(( m >> 24 )); done | xargs
 }
@@ -146,9 +146,9 @@ udp_moved_from() { local n; n=$(udp_last); [[ -n $n && $n != "$1" ]] && [[ $(cli
 [[ -n "${KEEP:-}" ]] || trap './env.sh down' EXIT
 ./env.sh outbounds || { echo "выходы стенда не поднялись"; exit 1; }
 echo "Пакет: $(basename "$DEB"), сервер: $BASE"
-# «интернет»: TCP 443 — для пробы наблюдателя, когда ICMP закрыт; UDP 9000 — эхо с адресом отправителя
-docker exec -d vpnm-internet python3 -m http.server 443 --directory /tmp >/dev/null
-docker exec -d vpnm-internet python3 -c '
+# "internet": TCP 443 for watcher probes when ICMP is closed; UDP 9000 echoes the sender address
+docker exec -d vpnt-internet python3 -m http.server 443 --directory /tmp >/dev/null
+docker exec -d vpnt-internet python3 -c '
 import socket
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("0.0.0.0", 9000))
 while True:
@@ -167,7 +167,7 @@ for n in 1 2 3; do
     out=$(M --lang ru outbound add "exit$n" --conf "/root/ob/ob$n.conf" 2>&1); rc=$?
     eq "$rc" 0 "outbound add exit$n"
 done
-check "три outbound'а подняты" wait_for 10 bash -c "[[ \$(docker exec vpnm-server $PKG outbound list --json | grep -oE '\"up\": ?true' | wc -l | tr -d ' ') == 3 ]]"
+check "три outbound'а подняты" wait_for 10 bash -c "[[ \$(docker exec vpnt-server $PKG outbound list --json | grep -oE '\"up\": ?true' | wc -l | tr -d ' ') == 3 ]]"
 eq "$(M config set probe_targets $NET_IP >/dev/null 2>&1; echo $?)" 0 "probe_targets: адрес «интернета» стенда"
 out=$(M --lang ru config set probe_targets $SRV_OUT 2>&1); rc=$?
 check "probe_targets: адрес самого сервера отклонён с объяснением" bash -c "(( $rc == 2 )) && grep -q 'не адреса этого сервера' <<< \"\$1\"" _ "$out"
@@ -196,7 +196,7 @@ check "random: пинг без ответа не меняет выход" one_ex
 s=$(spread 2 6)
 check "второй клиент тоже через outbound'ы" bash -c "(( $(cnt "$s" direct) == 0 && $(cnt "$s" none) == 0 ))"
 check "связь клиент-клиент внутри VPN" cli 1 "ping -c 2 -W 2 10.66.66.3 >/dev/null"
-check "status показывает каскад" bash -c "docker exec vpnm-server $PKG --lang ru status | grep -q 'Каскад .*включён'"
+check "status показывает каскад" bash -c "docker exec vpnt-server $PKG --lang ru status | grep -q 'Каскад .*включён'"
 
 section "roundrobin"
 M balancer roundrobin >/dev/null
@@ -205,7 +205,7 @@ echo "       roundrobin: $s"
 check "roundrobin: поровну (по 10 ± 2)" bash -c "for k in ob1 ob2 ob3; do v=\$(grep -o \"\$k=[0-9]*\" <<< '$s' | cut -d= -f2); (( v >= 8 && v <= 12 )) || exit 1; done"
 eq "$(udp_pairs)" 20 "roundrobin: два UDP-пакета разом с одного порта — оба с ответом"
 check "roundrobin: повторы SYN не меняют выход" one_exit tcp "curl -s -m 8 http://$SILENT/"
-s=""; for _ in 1 2 3 4 5 6; do s+="$(exit_of 1) "; sleep 3; done      # реже прохода наблюдателя: круг не начинается заново
+s=""; for _ in 1 2 3 4 5 6; do s+="$(exit_of 1) "; sleep 3; done      # slower than a watcher pass, so the round does not restart
 echo "       roundrobin, редкие соединения: $s"
 check "roundrobin: редкие соединения тоже по кругу" bash -c "for k in ob1 ob2 ob3; do (( \$(grep -o \$k <<< '$s' | wc -l) == 2 )) || exit 1; done"
 
@@ -215,7 +215,7 @@ M balancer ping >/dev/null
 check "выбран самый быстрый ob2" wait_for 90 selected_is exit2
 s=$(spread 1 8)
 eq "$(cnt "$s" ob2)" 8 "все новые соединения через ob2"
-check "outbound list: «выбран»" bash -c "docker exec vpnm-server $PKG --lang ru outbound list | grep exit2 | grep -q выбран"
+check "outbound list: «выбран»" bash -c "docker exec vpnt-server $PKG --lang ru outbound list | grep exit2 | grep -q выбран"
 delay 2 200
 check "ob2 замедлился: выбор перешёл на ob3" wait_for 60 selected_is exit3
 delay 1 65
@@ -258,40 +258,40 @@ check "50 МБ докачались целиком" wait_for 40 dl_done_full
 # ======================================================================
 section "MTU: большие загрузки и пакеты"
 M balancer random >/dev/null
-check "50 МБ к клиенту через каскад" bash -c "[[ \$(docker exec vpnm-client1 curl -s -m 60 -o /dev/null -w '%{size_download}' http://$NET_IP:8000/bytes/52428800) == 52428800 ]]"
-check "20 МБ от клиента через каскад" bash -c "[[ \$(docker exec vpnm-client1 bash -c 'head -c 20971520 /dev/urandom | curl -s -m 60 --data-binary @- http://$NET_IP:8000/up') == 20971520 ]]"
+check "50 МБ к клиенту через каскад" bash -c "[[ \$(docker exec vpnt-client1 curl -s -m 60 -o /dev/null -w '%{size_download}' http://$NET_IP:8000/bytes/52428800) == 52428800 ]]"
+check "20 МБ от клиента через каскад" bash -c "[[ \$(docker exec vpnt-client1 bash -c 'head -c 20971520 /dev/urandom | curl -s -m 60 --data-binary @- http://$NET_IP:8000/up') == 20971520 ]]"
 cli 1 "nft add table ip noicmp; nft 'add chain ip noicmp in { type filter hook input priority 0; }'; nft add rule ip noicmp in icmp type destination-unreachable drop; ip route flush cache"
-check "ICMP до клиента не доходит: 20 МБ от клиента всё равно проходят" bash -c "[[ \$(docker exec vpnm-client1 bash -c 'head -c 20971520 /dev/urandom | curl -s -m 60 --data-binary @- http://$NET_IP:8000/up') == 20971520 ]]"
+check "ICMP до клиента не доходит: 20 МБ от клиента всё равно проходят" bash -c "[[ \$(docker exec vpnt-client1 bash -c 'head -c 20971520 /dev/urandom | curl -s -m 60 --data-binary @- http://$NET_IP:8000/up') == 20971520 ]]"
 cli 1 "nft delete table ip noicmp"
 eq "$(mtus)" "1360 1360 1360" "MTU outbound'ов по умолчанию 1360"
 check "пинг 1332 байт (MTU outbound'а) без фрагментации" cli 1 "ping -c 3 -W 2 -M do -s 1332 $NET_IP >/dev/null"
-cli 1 "ping -c 2 -W 2 -M do -s 1392 $NET_IP >/dev/null 2>&1; true"     # число смотрим в кэше маршрута: уже зная MTU, ping его не пишет
+cli 1 "ping -c 2 -W 2 -M do -s 1392 $NET_IP >/dev/null 2>&1; true"     # read the value from the route cache: ping does not print a known MTU
 check "крупнее — клиент узнаёт MTU пути от сервера (PMTUD)" cli 1 "ip route get $NET_IP | grep -q 'mtu 1360'"
 srv "ip link set ob1 mtu 1420"
 check "сбитый MTU наблюдатель возвращает" wait_for 15 mtus_default
 srv "sed -i \$'/^\\\\[Interface\\\\]/a mtu=1300 # \\xe9' $ROOT/etc/outbounds/ob2.conf; systemctl restart $PKG-outbound@ob2"
-check "MTU из конфига outbound'а важнее умолчания" wait_for 15 bash -c "[[ \$(docker exec vpnm-server cat /sys/class/net/ob2/mtu) == 1300 ]]"
+check "MTU из конфига outbound'а важнее умолчания" wait_for 15 bash -c "[[ \$(docker exec vpnt-server cat /sys/class/net/ob2/mtu) == 1300 ]]"
 srv "LC_ALL=C sed -i '/^mtu=1300/d' $ROOT/etc/outbounds/ob2.conf; systemctl restart $PKG-outbound@ob2"
-check "без строки MTU — снова 1360" wait_for 15 bash -c "[[ \$(docker exec vpnm-server cat /sys/class/net/ob2/mtu) == 1360 ]]"
+check "без строки MTU — снова 1360" wait_for 15 bash -c "[[ \$(docker exec vpnt-server cat /sys/class/net/ob2/mtu) == 1360 ]]"
 check "ob2 снова жив" wait_for 30 alive_is 2 True
 
 # ======================================================================
 section "Падение и возврат outbound'а: TCP рвётся, UDP переходит"
 M balancer roundrobin >/dev/null
-upload 1M                                       # ~50 с: точно идёт, когда выход умрёт
+upload 1M                                       # ~50 s: still running when the exit dies
 sleep 2
 victim=$(tcp_ob)
 if [[ -z $victim ]]; then
     bad "отправка не найдена в conntrack — выход для падения не выбран"; victim=1
 fi
-for _ in $(seq 1 16); do                         # UDP-поток — через тот же выход: выход случаен, 16 промахов подряд при 3 выходах — ~0,15 %
+for _ in $(seq 1 16); do                         # UDP stream over the same exit: exits are random, 16 misses in a row with 3 exits is ~0.15 %
     udp_start; sleep 1
     [[ $(udp_last) == "$victim" ]] && break
 done
 eq "$(udp_last)" "$victim" "TCP-отправка и UDP-поток идут через ob$victim — его и роняем"
 ob_down "$victim"
 check "ob$victim признан мёртвым (≤ 30 с)" wait_for 30 alive_is "$victim" False
-# сброс уходит в ответ на очередной пакет клиента — повтор неподтверждённых данных идёт с растущим интервалом
+# the reset answers the client's next packet; unacknowledged data is retried with growing intervals
 check "TCP-отправка через мёртвый выход оборвана сбросом, а не висит (≤ 25 с)" wait_for 25 dl_broken
 check "UDP-поток перешёл на живой outbound" wait_for 10 udp_moved_from "$victim"
 s=$(spread 1 9 3)
@@ -323,7 +323,7 @@ check "все признаны мёртвыми" wait_for 30 alive_count 0
 s=$(spread 1 3 2)
 eq "$(cnt "$s" direct)" 0 "ни одного запроса напрямую"
 check "блокировку видно по счётчику kill switch" srv "nft list table ip awgm-cascade | grep -E 'oifname != @obifs.*counter packets [1-9]' >/dev/null"
-check "status: живых 0" bash -c "docker exec vpnm-server $PKG --lang ru status | grep -q 'живых 0'"
+check "status: живых 0" bash -c "docker exec vpnt-server $PKG --lang ru status | grep -q 'живых 0'"
 for n in 1 2 3; do ob_up "$n"; done
 check "все вернулись" wait_for 60 alive_count 3
 check "клиент снова в интернете через каскад" wait_for 20 client_ok 1
@@ -338,7 +338,7 @@ check "маршрут ob3 удалён" srv "ip route flush table 103 && ! ip ro
 check "удалённый маршрут outbound'а восстановлен" wait_for 15 srv "ip route show table 103 | grep -q 'dev ob3'"
 srv "systemctl restart nftables.service"
 check "после перезапуска nftables каскад на месте" wait_for 15 srv "nft list table ip awgm-cascade >/dev/null 2>&1"
-srv "systemctl restart ufw.service $PKG@awg0.service"      # nftables.conf сбрасывает весь набор правил, ufw и NAT VPN
+srv "systemctl restart ufw.service $PKG@awg0.service"      # nftables.conf flushes the whole ruleset, ufw and the VPN NAT
 check "клиент работает после восстановления" wait_for 20 client_ok 1
 out=$(srv "journalctl -u $PKG-balancer.service -o cat --no-pager")
 check "наблюдатель записал восстановление в журнал" has "$out" "возвращены\|restored"
@@ -360,14 +360,14 @@ s=$(spread 1 9)
 check "ob2 снова получает соединения" bash -c "(( $(cnt "$s" ob2) > 0 ))"
 
 # ======================================================================
-# Маршрут клиента: c1 (10.66.66.2) переключаем, c2 (10.66.66.3) — контроль. Имена outbound'ов: exit1..exit3.
+# Client routes: c1 (10.66.66.2) is switched, c2 (10.66.66.3) is the control. Outbound names: exit1..exit3.
 jget() { python3 -c "import sys, json; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$1"; }
 route_of() { M route "$1" --json | jget "d['route']$2"; }        # route_of c1 "['effective']['target']"
 eff_is() { [[ $(route_of "$1" "['effective']['target']") == "$2" ]]; }
 in_set() { srv "nft list set ip awgm-cascade $1" | grep -q -- "$2"; }
 in_pin() { srv "nft list map ip awgm-cascade pin" | grep -qE -- "$1 : 0x0*${2}000000"; }   # in_pin 10.66.66.2 2
 udp_tail() { cli 1 "grep -v '^-' /tmp/udp | tail -${1:-1}" | sort -u | xargs; }
-# состояние, которое --check не должен менять: файлы данных, список etc, таблица каскада
+# state --check must not change: data files, etc listing, cascade table
 snap() { srv "md5sum $ROOT/clients/clients.csv $ROOT/etc/outbounds/outbounds.csv $ROOT/etc/config; ls $ROOT/etc $ROOT/clients; nft -s list table ip awgm-cascade | md5sum"; }
 
 section "route: напрямую"
@@ -379,7 +379,7 @@ s=$(spread 2 6)
 eq "$(cnt "$s" direct)$(cnt "$s" none)" 00 "клиент 2 по-прежнему только через outbound'ы"
 check "адрес c1 в наборе direct" in_set direct 10.66.66.2
 eq "$(route_of c1 "['effective']['target']")" direct "route --json: действует direct"
-check "большая загрузка напрямую без clamp" bash -c "[[ \$(docker exec vpnm-client1 curl -s -m 60 -o /dev/null -w '%{size_download}' http://$NET_IP:8000/bytes/52428800) == 52428800 ]]"
+check "большая загрузка напрямую без clamp" bash -c "[[ \$(docker exec vpnt-client1 curl -s -m 60 -o /dev/null -w '%{size_download}' http://$NET_IP:8000/bytes/52428800) == 52428800 ]]"
 
 section "route: закрепление за outbound'ом"
 M route c1 exit2 >/dev/null 2>&1
@@ -387,7 +387,7 @@ eq "$(route_of c1 "['fallback']")" blocked "резерв по умолчанию
 s=$(spread 1 12)
 eq "$(cnt "$s" ob2)" 12 "закреплённый: все новые соединения через exit2"
 check "pin: 10.66.66.2 → метка exit2" in_pin 10.66.66.2 2
-check "из набора direct ушёл" bash -c "! docker exec vpnm-server nft list set ip awgm-cascade direct | grep -q 10.66.66.2"
+check "из набора direct ушёл" bash -c "! docker exec vpnt-server nft list set ip awgm-cascade direct | grep -q 10.66.66.2"
 s=$(spread 2 9)
 check "клиент 2 — через балансер (не один outbound)" bash -c "(( ($(cnt "$s" ob1) > 0) + ($(cnt "$s" ob2) > 0) + ($(cnt "$s" ob3) > 0) >= 2 ))"
 
@@ -453,7 +453,7 @@ eq "$(route_of c1x "['mode']")/$(route_of c1x "['outbound']")" outbound/exit3 "�
 s=$(spread 1 6)
 eq "$(cnt "$s" ob3)" 6 "после rename — по-прежнему через exit3"
 M rename c1x c1 >/dev/null 2>&1
-# outbound rename: туннель по номеру не трогается, закреплённые клиенты и страна переезжают за именем
+# outbound rename: the numbered tunnel stays, pinned clients and the country follow the name
 M outbound geo exit3 FI >/dev/null 2>&1
 pid3=$(srv "systemctl show -p MainPID --value $PKG-outbound@ob3 2>/dev/null")
 eq "$(M outbound rename exit3 fi-hel --check >/dev/null 2>&1; echo $?)" 0 "outbound rename --check"
@@ -475,7 +475,7 @@ eq "$(route_of c1 "['outbound']")" exit3 "обратное переименов�
 M add c3 --route direct >/dev/null 2>&1
 check "add --route direct: адрес c3 сразу в direct" in_set direct 10.66.66.4
 M remove c3 -y >/dev/null 2>&1
-check "remove: адрес сразу ушёл из direct (без ожидания наблюдателя)" bash -c "! docker exec vpnm-server nft list set ip awgm-cascade direct | grep -q 10.66.66.4"
+check "remove: адрес сразу ушёл из direct (без ожидания наблюдателя)" bash -c "! docker exec vpnt-server nft list set ip awgm-cascade direct | grep -q 10.66.66.4"
 
 section "outbound remove с закреплёнными клиентами"
 M route c1 exit2 >/dev/null 2>&1
@@ -523,7 +523,7 @@ eq "$(srv "md5sum < $ROOT/clients/clients.csv")" "$h" "clients.csv не изме
 check "c1 по-прежнему закреплён" in_pin 10.66.66.2 2
 out=$(M route c1 c2 direct --json); rc=$?
 eq "$rc/$(jget '[c["route"]["mode"] for c in d["clients"]]' <<< "$out")" "0/['direct', 'direct']" "route c1 c2 direct"
-check "оба в наборе direct" bash -c "docker exec vpnm-server nft list set ip awgm-cascade direct | grep -q 10.66.66.2 && docker exec vpnm-server nft list set ip awgm-cascade direct | grep -q 10.66.66.3"
+check "оба в наборе direct" bash -c "docker exec vpnt-server nft list set ip awgm-cascade direct | grep -q 10.66.66.2 && docker exec vpnt-server nft list set ip awgm-cascade direct | grep -q 10.66.66.3"
 M route c2 cascade >/dev/null 2>&1
 
 section "route: только резерв у нескольких клиентов"
@@ -548,7 +548,7 @@ for cmd in "route c1 direct" "route c1 c2 exit1 --fallback direct" "add chk --ro
     eq "$rc/$(jget 'd["ok"], d["check"], d["nft"]' <<< "$out")" "0/(True, True, 'ok')" "--check $cmd"
 done
 eq "$(snap)" "$a" "--check: файлы и правила не изменились"
-check "--check: outbound chk не появился" bash -c "! docker exec vpnm-server $PKG outbound list | grep -q '^chk '"
+check "--check: outbound chk не появился" bash -c "! docker exec vpnt-server $PKG outbound list | grep -q '^chk '"
 out=$(M route c1 nosuch --check --json 2>&1 >/dev/null); rc=$?
 eq "$rc/$(jget 'd["error"]' <<< "$out")" "1/route_ob_not_found" "--check: неизвестный outbound"
 out=$(M outbound remove exit2 --check --json 2>&1 >/dev/null); rc=$?
@@ -563,7 +563,7 @@ eq "$(snap)" "$a" "после ошибок --check тоже ничего не и
 section "Маршруты после nft flush"
 M route c2 direct >/dev/null 2>&1
 srv "nft delete table ip awgm-cascade"
-check "таблица и группы восстановлены наблюдателем" wait_for 15 bash -c "docker exec vpnm-server nft list map ip awgm-cascade pin | grep -q 10.66.66.2 && docker exec vpnm-server nft list set ip awgm-cascade direct | grep -q 10.66.66.3"
+check "таблица и группы восстановлены наблюдателем" wait_for 15 bash -c "docker exec vpnt-server nft list map ip awgm-cascade pin | grep -q 10.66.66.2 && docker exec vpnt-server nft list set ip awgm-cascade direct | grep -q 10.66.66.3"
 M route c2 cascade >/dev/null 2>&1
 
 section "JSON-формы и языки"
@@ -573,19 +573,19 @@ eq "$(M show c1 --json | jget 'd["client"]["route"]["outbound"]')" exit2 "show -
 eq "$(M route --json | jget 'd["cascade"], [r["name"] for r in d["routes"]]')" "(True, ['c1', 'c2'])" "route --json: все клиенты"
 eq "$(M cascade --json | jget 'sorted(d["cascade"]["routes"]), d["cascade"]["routes"]["configured"]')" "(['configured', 'effective', 'fallback_active'], {'cascade': 1, 'direct': 0, 'outbound': 1})" "cascade --json: сводка маршрутов"
 eq "$(M status --json | jget 'd["status"]["cascade"]["routes"]["effective"]["outbound"]')" 1 "status --json: сводка маршрутов"
-check "route по-русски" bash -c "docker exec vpnm-server $PKG --lang ru route | grep -q 'КЛИЕНТ.*МАРШРУТ'"
-check "route по-английски" bash -c "docker exec vpnm-server $PKG --lang en route | grep -q 'CLIENT.*ROUTE'"
-check "status: закреплённые клиенты видны" bash -c "docker exec vpnm-server $PKG --lang ru status | grep -q 'через свой outbound 1'"
-M route c1 exit2 --fallback cascade >/dev/null 2>&1     # для перезагрузки и restore: c1 закреплён, c2 — cascade
+check "route по-русски" bash -c "docker exec vpnt-server $PKG --lang ru route | grep -q 'КЛИЕНТ.*МАРШРУТ'"
+check "route по-английски" bash -c "docker exec vpnt-server $PKG --lang en route | grep -q 'CLIENT.*ROUTE'"
+check "status: закреплённые клиенты видны" bash -c "docker exec vpnt-server $PKG --lang ru status | grep -q 'через свой outbound 1'"
+M route c1 exit2 --fallback cascade >/dev/null 2>&1     # for reboot and restore: c1 pinned, c2 on cascade
 
 # ======================================================================
 section "Перезагрузка сервера"
-# Docker при перезапуске контейнера может переставить сети местами (eth0 ↔ eth1) — на настоящем сервере имена
-# интерфейсов постоянны; перезапускаем, пока «интернет» снова не на eth0, иначе прямой выход (NAT на eth0)
-# после cascade off не работал бы из-за стенда, а не из-за пакета
+# Docker may swap networks (eth0 ↔ eth1) on container restart, while real servers keep interface names;
+# restart until the "internet" is on eth0 again, otherwise the direct exit (NAT on eth0) after cascade off
+# would fail because of the bed, not the package
 order_ok=no
 for _ in 1 2 3 4 5; do
-    docker restart vpnm-server >/dev/null
+    docker restart vpnt-server >/dev/null
     wait_for 60 srv "systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'" >/dev/null
     srv "ip -o -4 addr show eth0 | grep -q ' $SRV_OUT/'" && { order_ok=yes; break; }
     echo "       стенд: Docker переставил интерфейсы сервера, перезапуск ещё раз"
@@ -607,7 +607,7 @@ check "до обновления все живы" wait_for 30 alive_count 3
 cli 1 "rm -f /tmp/ping; (ping -i 0.2 -c 100 $NET_IP > /tmp/ping 2>&1 &)"
 download 4M
 sleep 2
-srv "for n in 1 2 3; do ip link set ob\$n mtu 1420; done"      # как после прежней версии
+srv "for n in 1 2 3; do ip link set ob\$n mtu 1420; done"      # as left by an older version
 t0=$(srv "date +%s")
 eq "$(srv "dpkg -i $DEB_IN >/dev/null 2>&1; echo \$?")" 0 "dpkg -i поверх установленного"
 check "наблюдатель работает после обновления, без перезапусков по кругу" wait_for 10 srv "systemctl is-active --quiet $PKG-balancer.service && [[ \$(systemctl show -p NRestarts --value $PKG-balancer.service) == 0 ]]"
@@ -654,7 +654,7 @@ out=$(M --lang en cascade off 2>&1); rc=$?
 check "без --to вне терминала — ошибка с подсказкой" bash -c "(( $rc == 2 )) && grep -q -- '--to' <<< \"\$1\"" _ "$out"
 out=$(M cascade off --json 2>&1 >/dev/null); rc=$?
 eq "$rc/$(jget 'd["error"]' <<< "$out")" "2/cascade_off_need_to" "--json без --to — ошибка"
-check "каскад остался включён" bash -c "[[ \$(docker exec vpnm-server $PKG cascade --json | grep -o '\"enabled\": [a-z]*') == '\"enabled\": true' ]]"
+check "каскад остался включён" bash -c "[[ \$(docker exec vpnt-server $PKG cascade --json | grep -o '\"enabled\": [a-z]*') == '\"enabled\": true' ]]"
 out=$(M --lang en cascade off --to exit3 2>&1); rc=$?
 eq "$rc" 0 "cascade off --to exit3"
 check "сообщение на английском" has "$out" "Cascade is off"

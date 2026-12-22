@@ -1,5 +1,5 @@
 <script setup>
-// Общие слои: подтверждения, сообщения, плашка долгой операции
+// Shared layers: confirmations, toasts, long operation bar
 import { ref, watch } from 'vue'
 import { dialog, answer, toasts, dismiss } from '../ui.js'
 import { t } from '../i18n.js'
@@ -11,7 +11,7 @@ import Icon from './Icon.vue'
 const typed = ref('')
 const choice = ref(null)
 watch(() => dialog.open, (o) => { if (o) { typed.value = ''; choice.value = dialog.choices ? dialog.choices[0][0] : null } })
-const okDisabled = () => !!dialog.word && typed.value.trim() !== dialog.word   // строго true/false: '' Vue считает «выключено»
+const okDisabled = () => !!dialog.word && typed.value.trim() !== dialog.word   // strictly boolean: Vue treats '' as disabled
 function ok() { answer(dialog.choices ? choice.value : true) }
 </script>
 

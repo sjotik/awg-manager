@@ -1,5 +1,5 @@
 <script setup>
-// Эмблема проекта: одна для панели и обоих сервисов
+// Project logo, shared by the panel and both services
 import logo from '../assets/logo.png'
 defineProps({ size: { type: Number, default: 28 } })
 </script>

@@ -1,8 +1,8 @@
 #!/bin/bash
 #
-# Сборка модуля ядра на сервере с малым объёмом памяти (512 МБ, без swap): setup сам включает
-# временный swap на время сборки, модуль собирается, swap после сборки убран, OOM не было.
-#   tests/vm/lowmem_vm_tests.sh [образ.qcow2]
+# Kernel module build on a low-memory server (512 MB, no swap): setup adds temporary swap for the build,
+# the module builds, the swap is removed afterwards, no OOM.
+#   tests/vm/lowmem_vm_tests.sh [image.qcow2]
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1

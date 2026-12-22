@@ -1,8 +1,8 @@
 #!/bin/bash
 #
-# Фаерволы, отличные от ufw: ручной nftables с политикой drop, iptables с запретом пересылки
-# (как ставит Docker). ufw проверяют основные тесты, firewalld — tests/vm/firewall_vm_tests.sh.
-#   tests/firewall_tests.sh awg|wg [образ]
+# Firewalls other than ufw: hand-written nftables with policy drop, iptables with forwarding denied
+# (as Docker sets it). ufw is covered by the main tests, firewalld by tests/vm/firewall_vm_tests.sh.
+#   tests/firewall_tests.sh awg|wg [image]
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -12,9 +12,9 @@ BASE="${2:-debian:trixie}"
 PKG="$PROTO-manager"
 ROOT="/opt/$PKG"
 IFACE="${PROTO}0"
-SRV_IP=172.30.0.10
-SRV_OUT=172.31.0.10
-NET_IP=172.31.0.20
+SRV_IP=172.22.0.10
+SRV_OUT=172.23.0.10
+NET_IP=172.23.0.20
 # shellcheck source=common.sh
 source ./common.sh
 
@@ -25,8 +25,8 @@ check(){ local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi;
 eq()   { [[ "$1" == "$2" ]] && ok "$3" || bad "$3" "ожидалось: [$2], получено: [$1]"; }
 has()  { grep -q -- "$2" <<< "$1"; }
 section(){ printf '\n\033[1m== %s\033[0m\n' "$1"; }
-srv()  { docker exec -i vpnm-server bash -c "$1"; }
-M()    { docker exec -i vpnm-server "$PKG" "$@"; }
+srv()  { docker exec -i vpnt-server bash -c "$1"; }
+M()    { docker exec -i vpnt-server "$PKG" "$@"; }
 jget() { python3 -c "import sys, json; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$1"; }
 
 ./env.sh down; ./env.sh up "$BASE" || { echo "стенд не поднялся"; exit 1; }
@@ -34,25 +34,25 @@ jget() { python3 -c "import sys, json; d=json.load(sys.stdin); print(eval(sys.ar
 srv "apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $DEB_IN >/dev/null 2>&1
      DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq ufw >/dev/null 2>&1
 "
-# nft flush ruleset не годится: стёр бы правила Docker внутри контейнера, через которые работает DNS
+# not nft flush ruleset: it would wipe Docker's in-container rules that DNS relies on
 
 std_setup() { M setup -y --lang ru --subnet 10.66.66.0/24 --port 51888 --iface eth0 --endpoint $SRV_IP --dns 1.1.1.1 --qr no 2>&1; }
 fresh() { srv "systemctl stop $PKG@$IFACE.service >/dev/null 2>&1; rm -rf $ROOT/etc $ROOT/clients $ROOT/data $ROOT/backup; true"; }
 connect() {
-    docker exec vpnm-server cat "$ROOT/clients/$1.conf" | grep -v '^DNS' \
-        | if [[ $PROTO == awg ]]; then docker exec -i vpnm-client1 bash -c 'cat > /etc/amnezia/amneziawg/awg0.conf; chmod 600 /etc/amnezia/amneziawg/awg0.conf'
-          else docker exec -i vpnm-client1 bash -c 'cat > /etc/wireguard/wg0.conf; chmod 600 /etc/wireguard/wg0.conf'; fi
+    docker exec vpnt-server cat "$ROOT/clients/$1.conf" | grep -v '^DNS' \
+        | if [[ $PROTO == awg ]]; then docker exec -i vpnt-client1 bash -c 'cat > /etc/amnezia/amneziawg/awg0.conf; chmod 600 /etc/amnezia/amneziawg/awg0.conf'
+          else docker exec -i vpnt-client1 bash -c 'cat > /etc/wireguard/wg0.conf; chmod 600 /etc/wireguard/wg0.conf'; fi
     if [[ $PROTO == awg ]]; then
-        docker exec vpnm-client1 bash -c 'awg-quick down awg0 >/dev/null 2>&1; WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go WG_SUDO=1 awg-quick up awg0 >/dev/null 2>&1'
+        docker exec vpnt-client1 bash -c 'awg-quick down awg0 >/dev/null 2>&1; WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go WG_SUDO=1 awg-quick up awg0 >/dev/null 2>&1'
     else
-        docker exec vpnm-client1 bash -c 'wg-quick down wg0 >/dev/null 2>&1; wg-quick up wg0 >/dev/null 2>&1'
+        docker exec vpnt-client1 bash -c 'wg-quick down wg0 >/dev/null 2>&1; wg-quick up wg0 >/dev/null 2>&1'
     fi
 }
-via_vpn_ip() { docker exec vpnm-client1 curl -s -m 8 "http://$NET_IP:8000/ip"; }
+via_vpn_ip() { docker exec vpnt-client1 curl -s -m 8 "http://$NET_IP:8000/ip"; }
 TOOL=wg; [[ $PROTO == awg ]] && TOOL=$ROOT/bin/awg
-handshake() { docker exec vpnm-client1 ping -c 2 -W 2 -q 10.66.66.1 >/dev/null 2>&1; srv "$TOOL show $IFACE latest-handshakes | awk '{s+=\$2} END {exit !(s > 0)}'"; }
+handshake() { docker exec vpnt-client1 ping -c 2 -W 2 -q 10.66.66.1 >/dev/null 2>&1; srv "$TOOL show $IFACE latest-handshakes | awk '{s+=\$2} END {exit !(s > 0)}'"; }
 no_handshake() { ! handshake; }
-# выполнить строки «nft insert rule …» / «iptables -I …» из подсказки
+# run the "nft insert rule …" / "iptables -I …" lines from the hint
 apply_hints() { grep -E '^ +(nft insert rule|iptables -I) ' <<< "$1" | sed 's/^ *//' | while read -r cmd; do srv "$cmd" </dev/null; done; }
 
 # ======================================================================
@@ -78,7 +78,7 @@ check "setup: ufw и firewalld нет — правил не добавлял" ha
 check "setup: предупреждение про вход с готовой строкой для файла" bash -c "grep -q 'отбрасывает входящие пакеты VPN' <<< \"\$1\" && grep -qE '^ +udp dport 51888 accept\$' <<< \"\$1\"" _ "$out"
 check "setup: предупреждение про пересылку со строками для файла" bash -c "grep -q 'запрещает пересылку' <<< \"\$1\" && grep -qE '^ +iifname \"$IFACE\" accept\$' <<< \"\$1\" && grep -qE '^ +oifname \"$IFACE\" ct state established,related accept\$' <<< \"\$1\"" _ "$out"
 check "setup: команды, чтобы применить сразу" has "$out" "nft insert rule inet filter input udp dport 51888 accept"
-check "в чужую таблицу ничего не добавлено" bash -c "! docker exec vpnm-server nft list table inet filter | grep -q 51888"
+check "в чужую таблицу ничего не добавлено" bash -c "! docker exec vpnt-server nft list table inet filter | grep -q 51888"
 M add alice >/dev/null 2>&1
 connect alice
 check "клиент не подключается: рукопожатия нет (порт закрыт)" no_handshake
@@ -109,11 +109,11 @@ out=$(M status 2>&1)
 check "status: пересылка запрещена, подсказка — цепочка DOCKER-USER" bash -c "grep -q 'запрещает пересылку' <<< \"\$1\" && grep -q 'iptables -I DOCKER-USER -i $IFACE -j ACCEPT' <<< \"\$1\" && grep -q 'netfilter-persistent' <<< \"\$1\"" _ "$out"
 eq "$(via_vpn_ip)" "" "клиент не выходит в интернет"
 apply_hints "$out"
-check "после подсказанных команд status чистый" bash -c "! docker exec vpnm-server $PKG status | grep -q '⚠'"
+check "после подсказанных команд status чистый" bash -c "! docker exec vpnt-server $PKG status | grep -q '⚠'"
 eq "$(via_vpn_ip)" "$SRV_OUT" "трафик снова идёт"
 srv "iptables -F; iptables -X; iptables -P FORWARD ACCEPT; systemctl restart $PKG@$IFACE.service"
 
-# firewalld проверяется в виртуальной машине (tests/vm/firewall_vm_tests.sh): в контейнере он зависает на D-Bus
+# firewalld is tested in a VM (tests/vm/firewall_vm_tests.sh): in a container it hangs on D-Bus
 
 # ======================================================================
 printf '\n\033[1mИтого фаервол (%s, %s): %d прошло, %d не прошло\033[0m\n' "$PKG" "$BASE" "$PASS" "$FAIL"

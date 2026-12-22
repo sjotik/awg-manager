@@ -1,10 +1,10 @@
-"""Конфиг интерфейса wg0.conf / awg0.conf: аккуратный формат, добавление и удаление пиров, разбор."""
+"""Interface config (wg0.conf / awg0.conf): tidy format, add/remove/rename peers, parsing."""
 
 import re
 
 
 def normalize(text: str) -> str:
-    """Без пустых строк внутри секций, ровно одна пустая строка между секциями, без хвостовых пробелов."""
+    """No blank lines inside sections, one blank line between sections, no trailing spaces."""
     out, seen = [], False
     for line in text.replace("\r", "").split("\n"):
         if not line.strip():
@@ -18,7 +18,7 @@ def normalize(text: str) -> str:
 
 
 def _sections(text):
-    """Разбивает конфиг на блоки: каждый блок — список строк, первая строка блока — заголовок [..] (кроме преамбулы)."""
+    """Split into blocks of lines; each block but the preamble starts with its [Section] header."""
     blocks, cur = [], []
     for line in text.replace("\r", "").split("\n"):
         if line.startswith("[") and cur:
@@ -37,15 +37,13 @@ def _kv(line):
     return k.strip(), v.strip()
 
 
+def _is_peer(block, pubkey):
+    return block[0].strip() == "[Peer]" and any(_kv(x) == ("PublicKey", pubkey) for x in block)
+
+
 def drop_peer(text: str, pubkey: str) -> str:
-    """Удаляет секцию [Peer] с указанным PublicKey целиком."""
-    keep = []
-    for b in _sections(text):
-        is_peer = b and b[0].strip() == "[Peer]"
-        hit = is_peer and any(_kv(x) == ("PublicKey", pubkey) for x in b)
-        if not hit:
-            keep.extend(b)
-    return normalize("\n".join(keep))
+    """Remove the whole [Peer] section with this PublicKey."""
+    return normalize("\n".join(x for b in _sections(text) if not _is_peer(b, pubkey) for x in b))
 
 
 def add_peer(text: str, name: str, pubkey: str, allowed: str, psk: str = "") -> str:
@@ -57,21 +55,20 @@ def add_peer(text: str, name: str, pubkey: str, allowed: str, psk: str = "") -> 
 
 
 def rename_peer(text: str, pubkey: str, new_name: str) -> str:
-    """Меняет комментарий-имя в секции пира (или добавляет его)."""
+    """Set (or add) the name comment of the peer."""
     out = []
     for b in _sections(text):
-        if b and b[0].strip() == "[Peer]" and any(_kv(x) == ("PublicKey", pubkey) for x in b):
-            body = [x for x in b[1:] if not re.match(r"\s*#", x)]
-            b = [b[0], f"# {new_name}"] + body
+        if _is_peer(b, pubkey):
+            b = [b[0], f"# {new_name}", *(x for x in b[1:] if not x.lstrip().startswith("#"))]
         out.extend(b)
     return normalize("\n".join(out))
 
 
 def parse(text: str):
-    """→ (interface: dict, peers: list[dict]). Ключи как в конфиге; у пира ещё 'name' из комментария."""
+    """→ (interface: dict, peers: list[dict]); keys as in the file, peers also get 'name' from the comment."""
     iface, peers = {}, []
     for b in _sections(text):
-        head = b[0].strip() if b else ""
+        head = b[0].strip()
         if head == "[Interface]":
             for x in b[1:]:
                 k, v = _kv(x)

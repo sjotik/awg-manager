@@ -1,8 +1,8 @@
 #!/bin/bash
 #
-# Тесты пакета wg-manager / awg-manager на стенде с systemd.
-#   tests/run_tests.sh awg [образ]     по умолчанию debian:trixie
-#   KEEP=1 tests/run_tests.sh awg      оставить стенд после тестов
+# wg-manager / awg-manager package tests on a systemd test bed.
+#   tests/run_tests.sh awg [image]     default debian:trixie
+#   KEEP=1 tests/run_tests.sh awg      keep the bed afterwards
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -15,9 +15,9 @@ IFACE="${PROTO}0"
 CONF="$ROOT/etc/$IFACE.conf"
 CLIENTS="$ROOT/clients/clients.csv"
 REMOVED="$ROOT/clients/removed.csv"
-SRV_IP=172.30.0.10      # адрес сервера для клиентов
-SRV_OUT=172.31.0.10     # адрес сервера, который видит «интернет»
-NET_IP=172.31.0.20
+SRV_IP=172.22.0.10      # server address for clients
+SRV_OUT=172.23.0.10     # server address seen by the "internet"
+NET_IP=172.23.0.20
 MiB=1048576
 # shellcheck source=common.sh
 source ./common.sh
@@ -27,34 +27,34 @@ ok()   { PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
 bad()  { FAIL=$((FAIL+1)); FAILED+=("$1"); printf '  \033[31mFAIL\033[0m %s\n' "$1"; [[ -n "${2:-}" ]] && printf '       %s\n' "$2"; }
 check(){ local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
 eq()   { [[ "$1" == "$2" ]] && ok "$3" || bad "$3" "ожидалось: [$2], получено: [$1]"; }
-has()  { grep -q -- "$2" <<< "$1"; }                 # has "$out" "строка"
+has()  { grep -q -- "$2" <<< "$1"; }                 # has "$out" "text"
 hasnt(){ ! grep -q -- "$2" <<< "$1"; }
 section(){ printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
-srv()  { docker exec -i vpnm-server bash -c "$1"; }
-M()    { docker exec -i vpnm-server "$PKG" "$@"; }        # вызов менеджера
-Min()  { local input="$1"; shift; docker exec -i vpnm-server bash -c "printf '$input' | $PKG $*"; }   # с ответами
+srv()  { docker exec -i vpnt-server bash -c "$1"; }
+M()    { docker exec -i vpnt-server "$PKG" "$@"; }        # run the manager
+Min()  { local input="$1"; shift; docker exec -i vpnt-server bash -c "printf '$input' | $PKG $*"; }   # with answers on stdin
 
 ./env.sh down; ./env.sh up "$BASE" || { echo "стенд не поднялся"; exit 1; }
 [[ -n "${KEEP:-}" ]] || trap './env.sh down' EXIT
 echo "Пакет: $(basename "$DEB"), сервер: $BASE"
 
-# Подключить клиента (контейнер client1|client2) по имени
+# Connect a client (container client1|client2) by name
 connect() {
     local c="$1" name="$2"
-    docker exec vpnm-server cat "$ROOT/clients/$name.conf" | grep -v '^DNS' \
-        | if [[ $PROTO == awg ]]; then docker exec -i "vpnm-$c" bash -c 'cat > /etc/amnezia/amneziawg/awg0.conf; chmod 600 /etc/amnezia/amneziawg/awg0.conf'
-          else docker exec -i "vpnm-$c" bash -c 'cat > /etc/wireguard/wg0.conf; chmod 600 /etc/wireguard/wg0.conf'; fi
+    docker exec vpnt-server cat "$ROOT/clients/$name.conf" | grep -v '^DNS' \
+        | if [[ $PROTO == awg ]]; then docker exec -i "vpnt-$c" bash -c 'cat > /etc/amnezia/amneziawg/awg0.conf; chmod 600 /etc/amnezia/amneziawg/awg0.conf'
+          else docker exec -i "vpnt-$c" bash -c 'cat > /etc/wireguard/wg0.conf; chmod 600 /etc/wireguard/wg0.conf'; fi
     if [[ $PROTO == awg ]]; then
-        docker exec "vpnm-$c" bash -c 'awg-quick down awg0 >/dev/null 2>&1; WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go WG_SUDO=1 awg-quick up awg0 >/dev/null 2>&1'
+        docker exec "vpnt-$c" bash -c 'awg-quick down awg0 >/dev/null 2>&1; WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go WG_SUDO=1 awg-quick up awg0 >/dev/null 2>&1'
     else
-        docker exec "vpnm-$c" bash -c 'wg-quick down wg0 >/dev/null 2>&1; wg-quick up wg0 >/dev/null 2>&1'
+        docker exec "vpnt-$c" bash -c 'wg-quick down wg0 >/dev/null 2>&1; wg-quick up wg0 >/dev/null 2>&1'
     fi
 }
-disconnect() { docker exec "vpnm-$1" bash -c "$PROTO-quick down $IFACE >/dev/null 2>&1" || true; }
-via_vpn_ip() { docker exec "vpnm-$1" curl -s -m 8 "http://$NET_IP:8000/ip"; }
+disconnect() { docker exec "vpnt-$1" bash -c "$PROTO-quick down $IFACE >/dev/null 2>&1" || true; }
+via_vpn_ip() { docker exec "vpnt-$1" curl -s -m 8 "http://$NET_IP:8000/ip"; }
 
-conf_is_tidy() {   # одна пустая строка между секциями, нигде больше пустых строк нет
+conf_is_tidy() {   # one blank line between sections, none elsewhere
     srv "cat $CONF" | awk '
         /^[[:space:]]*$/ { if (prev_blank) bad=1; prev_blank=1; next }
         /^\[/ { if (sections && !prev_blank) bad=1; sections++ }
@@ -62,7 +62,7 @@ conf_is_tidy() {   # одна пустая строка между секция�
         { prev_blank=0 }
         END { if (prev_blank) bad=1; exit bad }'
 }
-csv_field() { srv "awk -F, -v n='$1' '\$1==n {print \$$2}' $CLIENTS"; }   # csv_field ИМЯ НОМЕР_ПОЛЯ
+csv_field() { srv "awk -F, -v n='$1' '\$1==n {print \$$2}' $CLIENTS"; }   # csv_field NAME FIELD_NO
 engine_answer() { [[ $PROTO == awg ]] && printf '2\\n'; }
 
 # ======================================================================
@@ -122,20 +122,20 @@ fi
 check "конфиг сервера аккуратный" conf_is_tidy
 
 section "Подключение и NAT при включённом ufw"
-check "без VPN клиент не видит «интернет»" bash -c "! docker exec vpnm-client1 curl -s -m 4 http://$NET_IP:8000/ip"
+check "без VPN клиент не видит «интернет»" bash -c "! docker exec vpnt-client1 curl -s -m 4 http://$NET_IP:8000/ip"
 connect client1 alice
-check "клиент видит сервер 10.66.66.1" docker exec vpnm-client1 ping -c 2 -W 2 10.66.66.1
+check "клиент видит сервер 10.66.66.1" docker exec vpnt-client1 ping -c 2 -W 2 10.66.66.1
 eq "$(via_vpn_ip client1)" "$SRV_OUT" "трафик идёт через VPN и NAT"
 
 section "Добавление и удаление без разрыва подключений"
-docker exec vpnm-client1 bash -c "ping -i 0.2 -c 40 -W 1 10.66.66.1 > /tmp/p1 2>&1" &
+docker exec vpnt-client1 bash -c "ping -i 0.2 -c 40 -W 1 10.66.66.1 > /tmp/p1 2>&1" &
 sleep 2; M add dave >/dev/null 2>&1; wait
-eq "$(docker exec vpnm-client1 grep -oE '[0-9.]+% packet loss' /tmp/p1)" "0% packet loss" "во время add: 0 потерь"
+eq "$(docker exec vpnt-client1 grep -oE '[0-9.]+% packet loss' /tmp/p1)" "0% packet loss" "во время add: 0 потерь"
 connect client2 bob
 eq "$(via_vpn_ip client2)" "$SRV_OUT" "bob подключён"
-docker exec vpnm-client1 bash -c "ping -i 0.2 -c 40 -W 1 10.66.66.1 > /tmp/p2 2>&1" &
+docker exec vpnt-client1 bash -c "ping -i 0.2 -c 40 -W 1 10.66.66.1 > /tmp/p2 2>&1" &
 sleep 2; M remove carol -y >/dev/null 2>&1; wait
-eq "$(docker exec vpnm-client1 grep -oE '[0-9.]+% packet loss' /tmp/p2)" "0% packet loss" "во время remove: у alice 0 потерь"
+eq "$(docker exec vpnt-client1 grep -oE '[0-9.]+% packet loss' /tmp/p2)" "0% packet loss" "во время remove: у alice 0 потерь"
 check "carol удалена из конфига, списка и папки" srv "! grep -q carol $CONF && ! grep -q '^carol,' $CLIENTS && [[ ! -f $ROOT/clients/carol.conf ]]"
 eq "$(srv "tail -n +2 $REMOVED | cut -d, -f1,3")" "carol,10.66.66.4/32" "carol помечена в removed.csv"
 check "в removed.csv нет приватных ключей" srv "! grep -qF \"\$(awk -F, '\$1==\"alice\"{print \$2}' $CLIENTS)\" $REMOVED && awk -F, 'NR>1 && NF!=5{exit 1}' $REMOVED"
@@ -143,7 +143,7 @@ check "конфиг аккуратный после удаления" conf_is_ti
 M add erin >/dev/null 2>&1
 eq "$(csv_field erin 5)" "10.66.66.4/32" "erin получила освободившийся адрес carol"
 M remove bob -y >/dev/null 2>&1
-check "удалённый bob больше не выходит через VPN" bash -c "[[ \"\$(docker exec vpnm-client2 curl -s -m 6 http://$NET_IP:8000/ip)\" != \"$SRV_OUT\" ]]"
+check "удалённый bob больше не выходит через VPN" bash -c "[[ \"\$(docker exec vpnt-client2 curl -s -m 6 http://$NET_IP:8000/ip)\" != \"$SRV_OUT\" ]]"
 eq "$(via_vpn_ip client1)" "$SRV_OUT" "alice продолжает работать"
 disconnect client2
 
@@ -175,7 +175,7 @@ section "list и show"
 out=$(M list 2>&1)
 check "list: шапка и черта" bash -c "grep -A1 '^ИМЯ ' <<< \"\$1\" | tail -n 1 | grep -qE '^-{20,}\$'" _ "$out"
 check "list: alice и erin, erin «никогда»" bash -c "grep -qE '^alice ' <<< \"\$1\" && grep -qE '^erin .* никогда ' <<< \"\$1\"" _ "$out"
-check "list: колонка «источник», у своих — «создан»" bash -c "grep -qE '^ИМЯ .* ИСТОЧНИК\$' <<< \"\$1\" && grep -qE '^alice .* создан\$' <<< \"\$1\"" _ "$out"
+check "list: колонка «источник», у своих — «создан»" bash -c "grep -qE '^ИМЯ .* ИСТОЧНИК( |\$)' <<< \"\$1\" && grep -qE '^alice .* создан( |\$)' <<< \"\$1\"" _ "$out"
 out=$(M show alice 2>&1)
 check "show: конфиг и QR" bash -c "grep -q PrivateKey <<< \"\$1\" && grep -q '█' <<< \"\$1\"" _ "$out"
 out=$(M show alice --conf 2>&1)
@@ -184,7 +184,7 @@ out=$(M show ../etc/server 2>&1)
 check "show с путём вместо имени: отказ, ключ сервера не показан" bash -c "! grep -q private_key <<< \"\$1\" && grep -q 'не найден' <<< \"\$1\"" _ "$out"
 
 section "Меню"
-menu() { docker exec -i vpnm-server bash -c "printf '$1' | $PKG" 2>&1; }
+menu() { docker exec -i vpnt-server bash -c "printf '$1' | $PKG" 2>&1; }
 titles() { grep -c "^Выберите действие:" <<< "$1"; }
 out=$(menu '0\n'); rc=$?
 check "0 — выход, пункт «0. Выход» есть" bash -c "(( $rc == 0 )) && grep -q '^0. Выход' <<< \"\$1\"" _ "$out"
@@ -200,12 +200,12 @@ out=$(menu '2\nbad name\n\n0\n')
 check "ошибка не закрывает меню" bash -c "grep -q 'Недопустимое имя' <<< \"\$1\" && [[ \$(grep -c '^Выберите действие:' <<< \"\$1\") == 2 ]]" _ "$out"
 n=$(srv "tail -n +2 $CLIENTS | awk -F, '\$1==\"menu1\"{print NR}'")
 out=$(menu "3\n$n\nn\nb\n0\n")
-check "удаление: отказ — клиент на месте, «b. Назад» в подменю" bash -c "grep -q 'Отменено' <<< \"\$1\" && grep -q '^b. Назад' <<< \"\$1\" && docker exec vpnm-server grep -q '^menu1,' $CLIENTS" _ "$out"
+check "удаление: отказ — клиент на месте, «b. Назад» в подменю" bash -c "grep -q 'Отменено' <<< \"\$1\" && grep -q '^b. Назад' <<< \"\$1\" && docker exec vpnt-server grep -q '^menu1,' $CLIENTS" _ "$out"
 out=$(menu "5\n$n\n\nb\n0\n")
 eq "$(grep -c '^b. Назад' <<< "$out")" 2 "показ: после Enter снова список"
 eq "$(titles "$(menu "5\n$n\n0\n")")" 1 "0 на паузе после показа — выход"
 out=$(menu "3\n$n\ny\nb\n0\n")
-check "удаление через меню с подтверждением" bash -c "grep -q 'Клиент menu1 удалён' <<< \"\$1\" && ! docker exec vpnm-server grep -q '^menu1,' $CLIENTS" _ "$out"
+check "удаление через меню с подтверждением" bash -c "grep -q 'Клиент menu1 удалён' <<< \"\$1\" && ! docker exec vpnt-server grep -q '^menu1,' $CLIENTS" _ "$out"
 eq "$(titles "$(menu "1\n0\n")")" 1 "установка из меню: 0 на вопросе — выход"
 eq "$(srv "grep '^public_key=' $ROOT/etc/server | cut -d= -f2")" "$SRV_PUB" "ключ сервера не изменился"
 
@@ -214,7 +214,7 @@ section "Сборщик: точный подсчёт на заданных сч�
 F=/tmp/fake
 srv "rm -rf $F; mkdir -p $F/etc $F/clients; cp $CONF $F/etc/$IFACE.conf; cp $ROOT/etc/server $F/etc/server; printf 'collect_interval=12h\n' > $F/etc/config"
 coll() { srv "VPNM_ROOT=$F VPNM_DUMP_FILE=$F/dump $PKG collect --lang ru $*" 2>&1; }
-dump() { { printf 'PRIVKEY_MUST_NOT_LEAK\tPUB\t51888\toff\n'; cat; } | docker exec -i vpnm-server bash -c "cat > $F/dump"; }
+dump() { { printf 'PRIVKEY_MUST_NOT_LEAK\tPUB\t51888\toff\n'; cat; } | docker exec -i vpnt-server bash -c "cat > $F/dump"; }
 peer() { printf '%s\t(none)\t1.2.3.4:5\t10.66.66.9/32\t0\t%s\t%s\toff\n' "$1" "$2" "$3"; }
 tot() { srv "sqlite3 -separator / $F/data/traffic.db \"SELECT rx_total, tx_total FROM traffic WHERE peer_public_key='$1' ORDER BY id DESC LIMIT 1\""; }
 { peer KA 1000 2000; peer KB 0 0; } | dump; coll --force >/dev/null
@@ -225,7 +225,7 @@ eq "$(tot KA)/$(tot KB)" "1500/5000/300/700" "снимок 2: приросты A
 eq "$(tot KA)" "1700/5100" "снимок 3: сброс счётчика — прирост = новый счётчик"
 { peer KA 1200 100; peer KC 42 43; } | dump; coll --force >/dev/null
 eq "$(tot KA)/$(tot KC)" "2700/5100/42/43" "снимок 4: прирост A, новый пир C"
-check "строка интерфейса с приватным ключом не попала в базу" bash -c "! docker exec vpnm-server sqlite3 $F/data/traffic.db .dump | grep -q PRIVKEY"
+check "строка интерфейса с приватным ключом не попала в базу" bash -c "! docker exec vpnt-server sqlite3 $F/data/traffic.db .dump | grep -q PRIVKEY"
 eq "$(srv "stat -c %a $F/data/traffic.db")" 600 "база доступна только root"
 out=$(coll); rc=$?
 check "без --force раньше периода: пропуск (код 0)" bash -c "(( $rc == 0 )) && grep -q 'Рано' <<< \"\$1\"" _ "$out"
@@ -279,7 +279,7 @@ out=$(M list --json); rc=$?
 eq "$rc" 0 "list --json"
 eq "$(jget 'd["schema"], len(d["clients"]), d["server"]["port"]' <<< "$out")" "(1, 2, 51888)" "list --json: схема, клиенты, порт"
 check "list --json без ключей" bash -c "! grep -qiE 'private|PrivateKey|privatekey' <<< \"\$1\"" _ "$out"
-if [[ $PROTO == wg ]]; then      # маршрут клиента — только у awg-manager
+if [[ $PROTO == wg ]]; then      # client routes exist in awg-manager only
     eq "$(jget 'any("route" in c for c in d["clients"])' <<< "$out")" False "wg: в list --json нет маршрута"
     eq "$(M route >/dev/null 2>&1; echo $?)" 2 "wg: команды route нет (код 2)"
     eq "$(M add rr --route direct >/dev/null 2>&1; echo $?)" 2 "wg: add --route не принимается (код 2)"
@@ -305,8 +305,8 @@ KAR=$(csv_field alice 3)
 rt() { srv "sqlite3 -separator ' ' $DB \"SELECT rx_raw, tx_raw, rx_total, tx_total FROM traffic WHERE peer_public_key='$KAR' ORDER BY id DESC LIMIT 1\""; }
 M collect --force >/dev/null 2>&1
 read -r rx1 tx1 rt1 tt1 <<< "$(rt)"
-eq "$(docker exec vpnm-client1 curl -s -o /dev/null -w '%{size_download}' http://$NET_IP:8000/bytes/$((50*MiB)))" "$((50*MiB))" "скачано ровно 50 MiB"
-eq "$(docker exec vpnm-client1 bash -c "head -c $((20*MiB)) /dev/urandom | curl -s -X POST --data-binary @- -H 'Content-Type: application/octet-stream' http://$NET_IP:8000/up")" "$((20*MiB))" "отправлено ровно 20 MiB"
+eq "$(docker exec vpnt-client1 curl -s -o /dev/null -w '%{size_download}' http://$NET_IP:8000/bytes/$((50*MiB)))" "$((50*MiB))" "скачано ровно 50 MiB"
+eq "$(docker exec vpnt-client1 bash -c "head -c $((20*MiB)) /dev/urandom | curl -s -X POST --data-binary @- -H 'Content-Type: application/octet-stream' http://$NET_IP:8000/up")" "$((20*MiB))" "отправлено ровно 20 MiB"
 M collect --force >/dev/null 2>&1
 read -r rx2 tx2 rt2 tt2 <<< "$(rt)"
 dt=$((tt2-tt1)); dr=$((rt2-rt1))
@@ -325,7 +325,7 @@ printf '%s\n' "$out" | sed 's/^/       /'
 section "Перезапуск службы: счётчики сбрасываются, итог растёт дальше"
 M restart >/dev/null 2>&1; sleep 2
 for _ in $(seq 1 15); do [[ "$(via_vpn_ip client1)" == "$SRV_OUT" ]] && break; sleep 2; done
-eq "$(docker exec vpnm-client1 curl -s -o /dev/null -w '%{size_download}' http://$NET_IP:8000/bytes/$((10*MiB)))" "$((10*MiB))" "после перезапуска скачано 10 MiB"
+eq "$(docker exec vpnt-client1 curl -s -o /dev/null -w '%{size_download}' http://$NET_IP:8000/bytes/$((10*MiB)))" "$((10*MiB))" "после перезапуска скачано 10 MiB"
 M collect --force >/dev/null 2>&1
 read -r _ tx3 _ tt3 <<< "$(rt)"
 eq "$((tt3-tt2))" "$tx3" "прирост после сброса = новый счётчик"
@@ -338,7 +338,7 @@ section "setup --force без вопросов, английский"
 out=$(M setup --force -y --lang en --subnet 10.77.0.0/24 --port 51999 --iface eth0 --endpoint $SRV_IP --dns 9.9.9.9 --qr no 2>&1); rc=$?
 eq "$rc" 0 "переустановка ключами"
 check "сообщения на английском" bash -c "grep -q 'is running: $SRV_IP:51999/udp' <<< \"\$1\" && ! LC_ALL=C.UTF-8 grep -q '[А-Яа-я]' <<< \"\$1\"" _ "$out"
-check "ключ сервера сменился" bash -c "[[ \"\$(docker exec vpnm-server grep '^public_key=' $ROOT/etc/server)\" != \"public_key=$SRV_PUB\" ]]"
+check "ключ сервера сменился" bash -c "[[ \"\$(docker exec vpnt-server grep '^public_key=' $ROOT/etc/server)\" != \"public_key=$SRV_PUB\" ]]"
 check "резервная копия в $ROOT/backup" srv "ls $ROOT/backup/setup-force-*.tar.gz >/dev/null"
 eq "$(srv "ufw status | grep -c 51888")" 0 "правила старого порта сняты"
 check "правила нового порта" srv "ufw status | grep -qE '^51999/udp +ALLOW'"
@@ -355,11 +355,11 @@ check "неизвестная команда: код 2" bash -c "(( $rc == 2 ))"
 # ======================================================================
 section "Пакет: remove, повторная установка с данными, purge"
 srv "DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq $PKG >/dev/null 2>&1"
-check "после remove: служба остановлена" bash -c "! docker exec vpnm-server systemctl is-active --quiet $PKG@$IFACE.service"
-check "после remove: правила ufw сняты" bash -c "! docker exec vpnm-server ufw status | grep -q 51999"
-check "после remove: таблицы nftables сняты" bash -c "! docker exec vpnm-server nft list tables | grep -q '${PROTO}m-'"
+check "после remove: служба остановлена" bash -c "! docker exec vpnt-server systemctl is-active --quiet $PKG@$IFACE.service"
+check "после remove: правила ufw сняты" bash -c "! docker exec vpnt-server ufw status | grep -q 51999"
+check "после remove: таблицы nftables сняты" bash -c "! docker exec vpnt-server nft list tables | grep -q '${PROTO}m-'"
 check "после remove: данные остались" srv "[[ -s $CONF && -s $CLIENTS && -s $ROOT/etc/server ]]"
-check "после remove: команды нет" bash -c "! docker exec vpnm-server command -v $PKG"
+check "после remove: команды нет" bash -c "! docker exec vpnt-server command -v $PKG"
 out=$(srv "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $DEB_IN 2>&1"); rc=$?
 eq "$rc" 0 "повторная установка"
 eq "$(srv "systemctl is-active $PKG@$IFACE.service")" active "данные найдены: служба поднята автоматически"
@@ -367,7 +367,7 @@ check "правила ufw вернулись" srv "ufw status | grep -qE '^51999
 for _ in $(seq 1 15); do [[ "$(via_vpn_ip client1)" == "$SRV_OUT" ]] && break; sleep 2; done
 eq "$(via_vpn_ip client1)" "$SRV_OUT" "клиент zed снова работает без перенастройки"
 srv "DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq $PKG >/dev/null 2>&1"
-check "после purge: /opt/$PKG удалён" bash -c "! docker exec vpnm-server test -e $ROOT"
+check "после purge: /opt/$PKG удалён" bash -c "! docker exec vpnt-server test -e $ROOT"
 check "после purge: резервная копия в /root" srv "ls /root/$PKG-backup-*.tar.gz >/dev/null && tar -tzf \$(ls /root/$PKG-backup-*.tar.gz | tail -n1) | grep -q '$PKG/etc/server'"
 
 # ======================================================================

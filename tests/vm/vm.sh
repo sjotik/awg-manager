@@ -1,12 +1,12 @@
 #!/bin/bash
 #
-# Виртуальная машина для тестов модуля ядра: QEMU в контейнере Docker.
-#   tests/vm/vm.sh up [образ.qcow2]   поднять ВМ (диск — копия образа поверх, образ не меняется)
-#   tests/vm/vm.sh ssh КОМАНДА        выполнить команду в ВМ от root
-#   tests/vm/vm.sh reboot             перезагрузить и дождаться ssh
-#   tests/vm/vm.sh down               остановить и удалить
-# VM_MEM=512 — объём памяти в МБ (по умолчанию 2048).
-# С /dev/kvm (Linux, GitHub Actions) — аппаратное ускорение, иначе программная эмуляция (медленно).
+# VM for kernel module tests: QEMU in a Docker container.
+#   tests/vm/vm.sh up [image.qcow2]   start the VM (overlay disk, the image stays unchanged)
+#   tests/vm/vm.sh ssh COMMAND        run a command in the VM as root
+#   tests/vm/vm.sh reboot             reboot and wait for ssh
+#   tests/vm/vm.sh down               stop and remove
+# VM_MEM=512: memory in MB (default 2048).
+# With /dev/kvm (Linux, GitHub Actions) hardware acceleration, otherwise slow software emulation.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 NAME=vpnm-vm
@@ -18,7 +18,7 @@ vssh() { docker exec -i $NAME ssh -q -p 2222 -i /cache/key -o StrictHostKeyCheck
 wait_ssh() {
 
     for _ in $(seq 1 "${1:-120}"); do
-        # timeout внутри контейнера: ssh может принять соединение и зависнуть до ответа (sshd ещё стартует)
+        # timeout inside the container: ssh may accept and hang while sshd is still starting
         docker exec $NAME timeout 20 ssh -q -p 2222 -i /cache/key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             -o ConnectTimeout=10 root@127.0.0.1 true 2>/dev/null && return 0
         docker exec $NAME pgrep -x qemu-system-x86_64 >/dev/null 2>&1 \
@@ -48,11 +48,11 @@ users:
 UD
 printf 'instance-id: vpnm-vm\nlocal-hostname: vpnm-vm\n' > /tmp/meta-data
 cloud-localds /tmp/seed.iso /tmp/user-data /tmp/meta-data
-# размер — как у образа плюс 4 ГБ: фиксированный размер меньше образа (у Rocky/Alma 10 ГБ) обрезал бы раздел с системой
+# image size plus 4 GB: a fixed size below the image (10 GB on Rocky/Alma) would cut the system partition
 qemu-img create -q -f qcow2 -F qcow2 -b /cache/$1 /tmp/disk.qcow2
 qemu-img resize -q /tmp/disk.qcow2 +4G
 IN
-        # отдельным docker exec -d: процесс из обычного exec погибает вместе с ним
+        # a separate docker exec -d: a process from a plain exec dies with it
         docker exec -d -e VM_MEM="${VM_MEM:-2048}" $NAME bash -c 'accel=tcg,thread=multi; cpu=max; [[ -e /dev/kvm ]] && { accel=kvm; cpu=host; }
             exec qemu-system-x86_64 -machine q35 -accel $accel -cpu $cpu -smp 4 -m ${VM_MEM:-2048} \
                 -drive file=/tmp/disk.qcow2,if=virtio -drive file=/tmp/seed.iso,if=virtio,format=raw \

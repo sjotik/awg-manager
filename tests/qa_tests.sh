@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# QA: нестандартные, но возможные сценарии для wg-manager / awg-manager.
-#   tests/qa_tests.sh awg [образ]
+# QA: unusual but possible scenarios for wg-manager / awg-manager.
+#   tests/qa_tests.sh awg [image]
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -13,9 +13,9 @@ ROOT="/opt/$PKG"
 IFACE="${PROTO}0"
 CONF="$ROOT/etc/$IFACE.conf"
 CLIENTS="$ROOT/clients/clients.csv"
-SRV_IP=172.30.0.10
-SRV_OUT=172.31.0.10
-NET_IP=172.31.0.20
+SRV_IP=172.22.0.10
+SRV_OUT=172.23.0.10
+NET_IP=172.23.0.20
 # shellcheck source=common.sh
 source ./common.sh
 
@@ -25,35 +25,35 @@ bad()  { FAIL=$((FAIL+1)); FAILED+=("$1"); printf '  \033[31mFAIL\033[0m %s\n' "
 check(){ local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
 eq()   { [[ "$1" == "$2" ]] && ok "$3" || bad "$3" "ожидалось: [$2], получено: [$1]"; }
 section(){ printf '\n\033[1m== %s\033[0m\n' "$1"; }
-srv()  { docker exec -i vpnm-server bash -c "$1"; }
-M()    { docker exec -i vpnm-server "$PKG" "$@"; }
+srv()  { docker exec -i vpnt-server bash -c "$1"; }
+M()    { docker exec -i vpnt-server "$PKG" "$@"; }
 
 ./env.sh down; ./env.sh up "$BASE" || { echo "стенд не поднялся"; exit 1; }
 [[ -n "${KEEP:-}" ]] || trap './env.sh down' EXIT
-docker update --memory 464m --memory-swap 464m vpnm-server >/dev/null   # как у VPS
+docker update --memory 464m --memory-swap 464m vpnt-server >/dev/null   # like a small VPS
 srv "apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $DEB_IN >/dev/null 2>&1"
 
 std_setup() { M setup -y --lang ru --subnet "${1:-10.66.66.0/24}" --port "${2:-51888}" --iface eth0 --endpoint "${3:-$SRV_IP}" --dns 1.1.1.1 --qr no "${@:4}" 2>&1; }
-fresh() {   # чистое состояние: снять настройку, оставить пакет
+fresh() {   # clean state: drop the setup, keep the package
     srv "systemctl stop $PKG@$IFACE.service >/dev/null 2>&1; rm -rf $ROOT/etc $ROOT/clients $ROOT/data $ROOT/backup; command -v ufw >/dev/null && { ufw --force reset >/dev/null; ufw --force enable >/dev/null; }; true"
 }
 connect() {
-    docker exec vpnm-server cat "$ROOT/clients/$1.conf" | grep -v '^DNS' \
-        | if [[ $PROTO == awg ]]; then docker exec -i vpnm-client1 bash -c 'cat > /etc/amnezia/amneziawg/awg0.conf; chmod 600 /etc/amnezia/amneziawg/awg0.conf'
-          else docker exec -i vpnm-client1 bash -c 'cat > /etc/wireguard/wg0.conf; chmod 600 /etc/wireguard/wg0.conf'; fi
+    docker exec vpnt-server cat "$ROOT/clients/$1.conf" | grep -v '^DNS' \
+        | if [[ $PROTO == awg ]]; then docker exec -i vpnt-client1 bash -c 'cat > /etc/amnezia/amneziawg/awg0.conf; chmod 600 /etc/amnezia/amneziawg/awg0.conf'
+          else docker exec -i vpnt-client1 bash -c 'cat > /etc/wireguard/wg0.conf; chmod 600 /etc/wireguard/wg0.conf'; fi
     if [[ $PROTO == awg ]]; then
-        docker exec vpnm-client1 bash -c 'awg-quick down awg0 >/dev/null 2>&1; WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go WG_SUDO=1 awg-quick up awg0 >/dev/null 2>&1'
+        docker exec vpnt-client1 bash -c 'awg-quick down awg0 >/dev/null 2>&1; WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go WG_SUDO=1 awg-quick up awg0 >/dev/null 2>&1'
     else
-        docker exec vpnm-client1 bash -c 'wg-quick down wg0 >/dev/null 2>&1; wg-quick up wg0 >/dev/null 2>&1'
+        docker exec vpnt-client1 bash -c 'wg-quick down wg0 >/dev/null 2>&1; wg-quick up wg0 >/dev/null 2>&1'
     fi
 }
-via_vpn_ip() { docker exec vpnm-client1 curl -s -m 8 "http://$NET_IP:8000/ip"; }
+via_vpn_ip() { docker exec vpnt-client1 curl -s -m 8 "http://$NET_IP:8000/ip"; }
 
 # ======================================================================
 section "setup: вопросы с пробелами вокруг ответов, Enter — значения по умолчанию"
 fresh
 ans="2\n 10.66.66.0/24 \n 51888\n eth0 \n $SRV_IP \n 1.1.1.1\nn\n"; [[ $PROTO == awg ]] && ans+="\n"
-out=$(docker exec -i vpnm-server bash -c "printf '$ans' | $PKG setup" 2>&1); rc=$?
+out=$(docker exec -i vpnt-server bash -c "printf '$ans' | $PKG setup" 2>&1); rc=$?
 eq "$rc" 0 "ответы с пробелами принимаются"
 
 section "setup: занятый порт, нет интерфейса, домен вместо IP"
@@ -71,13 +71,13 @@ for bad in 0 65536 abc; do
 done
 fresh
 out=$(std_setup 10.66.66.0/24 443); rc=$?
-check "порт 443 разрешён: слушает 443/udp" bash -c "(( $rc == 0 )) && docker exec vpnm-server ss -lun | grep -q ':443 '" _ "$out"
+check "порт 443 разрешён: слушает 443/udp" bash -c "(( $rc == 0 )) && docker exec vpnt-server ss -lun | grep -q ':443 '" _ "$out"
 fresh
 out=$(std_setup 10.66.66.0/24 51888 vpn.example.test); rc=$?
 eq "$rc" 0 "домен в качестве адреса принят"
 M add dom >/dev/null 2>&1
 eq "$(srv "grep '^Endpoint' $ROOT/clients/dom.conf")" "Endpoint = vpn.example.test:51888" "в конфиге клиента домен:порт"
-docker exec vpnm-client1 bash -c "grep -q vpn.example.test /etc/hosts || echo '$SRV_IP vpn.example.test' >> /etc/hosts"
+docker exec vpnt-client1 bash -c "grep -q vpn.example.test /etc/hosts || echo '$SRV_IP vpn.example.test' >> /etc/hosts"
 connect dom
 eq "$(via_vpn_ip)" "$SRV_OUT" "клиент подключается по домену"
 
@@ -130,7 +130,7 @@ srv "tail -n +2 $CLIENTS > /tmp/nh && cat /tmp/nh > $CLIENTS"
 out=$(M list 2>&1)
 check "clients.csv без заголовка: первый клиент виден" bash -c "grep -q '^r1 ' <<< \"\$1\"" _ "$out"
 M add r5 >/dev/null 2>&1
-eq "$(srv "head -n1 $CLIENTS")" "name,privatekey,publickey,psk,ips,created,source" "заголовок восстановлен при записи"
+eq "$(srv "head -n1 $CLIENTS")" "name,privatekey,publickey,psk,ips,created,source,route,fallback" "заголовок восстановлен при записи"
 eq "$(srv "grep -c '^r1,' $CLIENTS")" 1 "r1 не потерян и не задвоен"
 srv "printf 'name,privatekey,publickey,psk,ips,created,source\n' > $CLIENTS"
 out=$(M add r6 2>&1); rc=$?
@@ -140,7 +140,7 @@ eq "$(srv "grep -c 'AllowedIPs = $ip6\$' $CONF")" 1 "адрес r6 ($ip6) не �
 srv "printf '%s\n' \"\$(cat $CONF)\" | sed 's/\$/\r/' > /tmp/crlf && cat /tmp/crlf > $CONF"
 out=$(M remove r6 -y 2>&1); rc=$?
 eq "$rc" 0 "CRLF в конфиге сервера: remove работает"
-check "конфиг после записи без \\r" bash -c "! docker exec vpnm-server grep -q \$'\r' $CONF"
+check "конфиг после записи без \\r" bash -c "! docker exec vpnt-server grep -q \$'\r' $CONF"
 M add r7 >/dev/null 2>&1
 srv "rm -f $ROOT/clients/r7.conf"
 out=$(M show r7 2>&1); rc=$?
@@ -172,8 +172,8 @@ check "код ошибки и понятное сообщение без тра�
 check "после снятия блокировки работает" srv "$PKG collect --force >/dev/null"
 
 section "Перезагрузка сервера"
-docker restart vpnm-server >/dev/null
-for _ in $(seq 1 60); do docker exec vpnm-server systemctl is-system-running 2>/dev/null | grep -qE "running|degraded" && break; sleep 1; done
+docker restart vpnt-server >/dev/null
+for _ in $(seq 1 60); do docker exec vpnt-server systemctl is-system-running 2>/dev/null | grep -qE "running|degraded" && break; sleep 1; done
 eq "$(srv "systemctl is-active $PKG@$IFACE.service")" active "служба поднялась сама"
 check "таблицы nftables на месте" srv "nft list tables | grep -q '${PROTO}m-nat'"
 eq "$(srv 'sysctl -n net.ipv4.ip_forward')" 1 "пересылка включена"
@@ -186,7 +186,7 @@ out=$(M stats 2026-1 2>&1); rc=$?
 eq "$rc" 2 "stats с кривым месяцем: код 2"
 out=$(M remove nobody -y 2>&1); rc=$?
 check "remove несуществующего: код 1 и сообщение" bash -c "(( $rc == 1 )) && grep -q 'не найден' <<< \"\$1\"" _ "$out"
-out=$(docker exec -u nobody vpnm-server "$PKG" list 2>&1); rc=$?
+out=$(docker exec -u nobody vpnt-server "$PKG" list 2>&1); rc=$?
 check "не root: отказ" bash -c "(( $rc != 0 )) && grep -q 'root' <<< \"\$1\"" _ "$out"
 
 # ======================================================================

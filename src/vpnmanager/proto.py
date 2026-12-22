@@ -1,4 +1,4 @@
-"""Описание протоколов: чем wg-manager отличается от awg-manager."""
+"""Protocol descriptions: what differs between wg-manager and awg-manager."""
 
 import os
 from dataclasses import dataclass
@@ -10,12 +10,12 @@ class Proto:
     package: str         # wg-manager | awg-manager
     title: str           # WireGuard | AmneziaWG
     iface: str           # wg0 | awg0
-    obfuscation: bool    # параметры Jc/Jmin/... в конфиге
-    bundled_bins: bool   # бинарники лежат в /opt/X-manager/bin
-    legacy_dir: str      # где лежат конфиги штатной установки (для import)
-    legacy_unit: str     # штатная служба, шаблон с {}
-    nft_prefix: str      # префикс таблиц nftables
-    cascade: bool = False  # каскад: outbound'ы к выходным серверам
+    obfuscation: bool    # Jc/Jmin/... in the config
+    bundled_bins: bool   # binaries ship in /opt/X-manager/bin
+    legacy_dir: str      # configs of a stock install (for import)
+    legacy_unit: str     # stock unit, {} = interface
+    nft_prefix: str      # nftables table prefix
+    cascade: bool = False  # cascade: outbounds to exit servers
 
     @property
     def root(self) -> str:
@@ -27,12 +27,12 @@ class Proto:
 
     @property
     def engine_dir(self) -> str:
-        """Своя сборка amneziawg-go (setup --engine build): вне файлов пакета, обновление её не затирает."""
+        """amneziawg-go built on the server (setup --engine build); outside package files so upgrades keep it."""
         return os.path.join(self.root, "engine")
 
     @property
     def tool(self) -> str:
-        """wg | awg (полный путь для awg)."""
+        """wg, or the full path of the bundled awg."""
         return os.path.join(self.bin_dir, "awg") if self.bundled_bins else "wg"
 
     @property
@@ -44,7 +44,7 @@ class Proto:
         return f"{self.package}-collect.timer"
 
     def env(self) -> dict:
-        """Окружение для вызова wg-quick/awg-quick: свои бинарники первыми в PATH."""
+        """Environment for wg-quick/awg-quick: bundled binaries first in PATH."""
         e = dict(os.environ)
         if self.bundled_bins:
             e["PATH"] = self.bin_dir + ":" + e.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
@@ -68,7 +68,7 @@ AWG = Proto(
 
 PROTOS = {"wg": WG, "awg": AWG}
 
-# веб-панель — отдельный пакет: управляет любым установленным из PROTOS
+# the web panel is a separate package managing any installed PROTOS service
 PANEL = Proto(
     name="panel", package="awg-manager-panel", title="Panel", iface="",
     obfuscation=False, bundled_bins=False, legacy_dir="", legacy_unit="", nft_prefix="",

@@ -1,5 +1,5 @@
 <script setup>
-// Флаг страны (PNG из пакета: flags/xx.png). Нет файла — двухбуквенный код.
+// Country flag (PNG from the package: flags/xx.png); the two-letter code if missing.
 import { computed, ref, watch } from 'vue'
 import { prefs } from '../i18n.js'
 

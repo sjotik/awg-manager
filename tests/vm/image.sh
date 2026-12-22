@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# Облачный образ Debian для тестов в ВМ: tests/vm/cache/debian-NN-genericcloud-amd64.qcow2
-# (скачивается один раз, проверяется по SHA512 с cloud.debian.org).
+# Debian cloud image for VM tests: tests/vm/cache/debian-NN-genericcloud-amd64.qcow2
+# (downloaded once, verified by SHA512 from cloud.debian.org).
 #   tests/vm/image.sh debian-12|debian-13|ubuntu-24.04
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -9,7 +9,7 @@ case "${1:-}" in
     debian-12) code=bookworm ;;
     debian-13) code=trixie ;;
     ubuntu-24.04)
-        # Ubuntu: свой адрес и SHA256
+        # Ubuntu: own URL and SHA256
         mkdir -p cache && cd cache
         u=https://cloud-images.ubuntu.com/noble/current
         curl -sSfL -o SHA256SUMS-noble "$u/SHA256SUMS"

@@ -1,4 +1,4 @@
-"""Клиенты: add, remove, rename, list, show."""
+"""Clients: add, remove, list, show."""
 
 import os
 import re
@@ -7,7 +7,7 @@ from datetime import date
 
 from . import conf, netutil, system, ui
 from .i18n import t
-from .util import Back, Fail, atomic_write
+from .util import EXIT_USAGE, Back, Fail, atomic_write, read_text
 
 NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,32}")
 
@@ -20,7 +20,7 @@ def used_ipv4(ctx, server) -> set:
     used = {server["server_ip"]}
     for c in ctx.clients():
         used |= netutil.host_ipv4s(c["ips"].split())
-    _, peers = conf.parse(open(ctx.conf_path).read())
+    _, peers = conf.parse(read_text(ctx.conf_path))
     for p in peers:
         used |= netutil.host_ipv4s(netutil.ips_of(p.get("AllowedIPs", "")))
     return used
@@ -41,8 +41,8 @@ def client_conf_text(ctx, server, cfg, c, dns=None, keepalive=None) -> str:
 
 
 def add(ctx, name=None, ip=None, dns=None, keepalive=None, route_value=None, fallback=None):
-    """Возвращает имя добавленного клиента. Без имени в меню: Enter — Back, 0 — Quit.
-    route_value, fallback — маршрут (только awg-manager): без них — cascade."""
+    """Add a client and return its name. Asked in the menu when name is None (Enter = Back, 0 = Quit).
+    route_value/fallback: route (awg-manager only), cascade by default."""
     ctx.require_configured()
     server, cfg = ctx.server(), ctx.config()
     asked = name is None
@@ -68,7 +68,7 @@ def add(ctx, name=None, ip=None, dns=None, keepalive=None, route_value=None, fal
     if ip:
         addr = netutil.parse_ipv4(ip)
         if addr is None or addr not in net or str(addr) in used or addr in (net.network_address, net.broadcast_address):
-            raise Fail("bad_ip", ip, server["subnet"], code=2)
+            raise Fail("bad_ip", ip, server["subnet"], code=EXIT_USAGE)
         ip = str(addr)
     else:
         ip = netutil.first_free_ip(net, used)
@@ -77,44 +77,37 @@ def add(ctx, name=None, ip=None, dns=None, keepalive=None, route_value=None, fal
     if dns is not None:
         d = netutil.parse_dns(dns)
         if not d:
-            raise Fail("bad_dns", code=2)
+            raise Fail("bad_dns", code=EXIT_USAGE)
         dns = ", ".join(d)
-    fields = {}
+    fields, cascade = {}, None
     if ctx.proto.cascade:
         from . import cascade
         fields = cascade.route_fields(ctx, route_value, fallback)
-        if ui.check_mode():
-            ui.check_report(cascade.stage(ctx, check=True, clients=ctx.clients() + [{"name": name, "ips": f"{ip}/32",
-                                                                                     **fields}]))
-            return name
-        if fields["route"] != "cascade":    # правила с новым клиентом — до записи файлов
-            cascade.stage(ctx, clients=ctx.clients() + [{"name": name, "ips": f"{ip}/32", **fields}])
-    elif ui.check_mode():
-        ui.check_report("skipped")
+    pinned = fields.get("route", "cascade") != "cascade"
+    if ui.check_mode():
+        planned = [*ctx.clients(), {"name": name, "ips": f"{ip}/32", **fields}]
+        ui.check_report(cascade.stage(ctx, check=True, clients=planned) if cascade else "skipped")
         return name
+    if pinned:                                  # rules with the new client before any file is written
+        cascade.stage(ctx, clients=[*ctx.clients(), {"name": name, "ips": f"{ip}/32", **fields}])
 
     priv = system.genkey(ctx)
     c = {"name": name, "privatekey": priv, "publickey": system.pubkey(ctx, priv), "psk": "",
          "ips": f"{ip}/32", "created": date.today().isoformat(), "source": "created", **fields}
-    text = conf.add_peer(open(ctx.conf_path).read(), name, c["publickey"], c["ips"])
-    atomic_write(ctx.conf_path, text)
-    clients = ctx.clients()
-    clients.append(c)
-    ctx.save_clients(clients)
+    atomic_write(ctx.conf_path, conf.add_peer(read_text(ctx.conf_path), name, c["publickey"], c["ips"]))
+    ctx.save_clients([*ctx.clients(), c])
     client_text = client_conf_text(ctx, server, cfg, c, dns=dns, keepalive=keepalive)
     atomic_write(ctx.client_conf_path(name), client_text)
     system.apply_conf(ctx)
-    if fields.get("route", "cascade") != "cascade":
-        from . import cascade
-        cascade.sync(ctx, rebuild=False)        # закреплённый при выключенном каскаде: таблица и службы
+    if pinned:
+        cascade.sync(ctx, rebuild=False)        # pinned while cascade is off: table and units
 
     if ui.json_mode():
         ui.emit_json({"ok": True, "client": public_view(ctx, c, {}), "config": client_text,
                       "private_key": c["privatekey"]})
     else:
         ui.say("client_added", name, ip)
-        if fields.get("route", "cascade") != "cascade":
-            from . import cascade
+        if pinned:
             ui.say("client_route", cascade.brief(cascade.route_views(ctx)[name]))
         ui.say("client_conf", ctx.client_conf_path(name))
         if cfg["qr"] == "yes":
@@ -130,15 +123,14 @@ def remove(ctx, name):
     rest = [x for x in ctx.clients() if x["name"] != name]
     special = ctx.proto.cascade and (c.get("route") or "cascade") != "cascade"
     if ui.check_mode() or special:
-        # адрес уходит из групп маршрутов сразу: first_free_ip отдаст его следующему клиенту, и тот не должен
-        # унаследовать чужой маршрут до прохода наблюдателя
+        # drop the address from route sets now: first_free_ip may hand it to the next client,
+        # which must not inherit this route before the watcher runs
         from . import cascade
         res = cascade.stage(ctx, check=ui.check_mode(), clients=rest)
         if ui.check_mode():
             ui.check_report(res)
             return
-    text = conf.drop_peer(open(ctx.conf_path).read(), c["publickey"])
-    atomic_write(ctx.conf_path, text)
+    atomic_write(ctx.conf_path, conf.drop_peer(read_text(ctx.conf_path), c["publickey"]))
     ctx.save_clients(rest)
     ctx.mark_removed(c)
     p = ctx.client_conf_path(name)
@@ -146,8 +138,7 @@ def remove(ctx, name):
         os.unlink(p)
     system.apply_conf(ctx)
     if special:
-        from . import cascade
-        cascade.sync(ctx, rebuild=False)        # последний закреплённый при выключенном каскаде — таблица снимается
+        cascade.sync(ctx, rebuild=False)        # last pinned client with cascade off: the table goes away
     if ui.json_mode():
         ui.emit_json({"ok": True, "removed": name})
     else:
@@ -155,15 +146,14 @@ def remove(ctx, name):
 
 
 def public_view(ctx, c, live, routes=None) -> dict:
-    """Клиент для JSON без ключей. У awg-manager — маршрут (routes — заранее посчитанные cascade.route_views)."""
+    """Client for JSON, without keys; awg-manager adds the route (routes: precomputed cascade.route_views)."""
     st = live.get(c["publickey"], {})
     hs = st.get("handshake", 0)
     v = {"name": c["name"], "ips": c["ips"].split(), "created": c["created"], "source": c["source"] or "created",
          "latest_handshake": hs or None, "rx_bytes": st.get("rx", 0), "tx_bytes": st.get("tx", 0),
          "endpoint": st.get("endpoint") if st.get("endpoint") not in (None, "(none)") else None}
     if ctx.proto.cascade:
-        from . import cascade
-        v["route"] = (routes if routes is not None else cascade.route_views(ctx))[c["name"]]
+        v["route"] = (routes if routes is not None else _routes(ctx))[c["name"]]
     return v
 
 
@@ -211,7 +201,7 @@ def show(ctx, name, what="both"):
     p = ctx.client_conf_path(name)
     if not os.path.exists(p):
         raise Fail("client_conf_missing", name)
-    text = open(p).read()
+    text = read_text(p)
     if ui.json_mode():
         ui.emit_json({"client": public_view(ctx, c, system.dump(ctx)), "config": text, "private_key": c["privatekey"]})
         return

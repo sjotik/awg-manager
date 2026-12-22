@@ -1,18 +1,18 @@
-"""Помощник веб-панели (служебная команда _helper): единственное, через что панель что-то меняет.
+"""Web panel helper (internal command _helper): the only way the panel changes anything.
 
-Панель — отдельный пакет (awg-manager-panel) и управляет установленными сервисами (awg-manager, wg-manager):
-операции сервиса идут с полем "svc" (awg|wg) и выполняются его программой, операции самой панели (доступ,
-обновление, установка и настройка сервиса) — программой панели. Сервис проверяется по закрытому списку.
+The panel (package awg-manager-panel) manages the installed services (awg-manager, wg-manager): service ops
+carry "svc" (awg|wg) and run that service's program; panel ops (access, update, service install/setup) run the
+panel program. Services are checked against a closed list.
 
-Панель работает от отдельного пользователя без прав. Всё, что требует root, она просит у помощника через
-сокет /run/<пакет>-helper.sock (systemd: группа панели, 0660, Accept=yes — на каждое соединение свой короткий
-процесс от root). Помощник принимает одну строку JSON {"op", "args", "lang", "size"}, сам проверяет имя
-операции по закрытому списку и каждое значение — своими выражениями (проверки панели — только для удобства),
-и запускает ту же программу с --json списком аргументов, без оболочки. Значения не начинаются с «-»: ни одно
-не станет ключом команды. Ответ — строка JSON {"status", "data"}; у файлов (копия) после строки идут байты.
+The panel runs as an unprivileged user and asks the helper for anything needing root over the socket
+/run/<package>-helper.sock (systemd: panel group, 0660, Accept=yes: one short root process per connection).
+The helper reads one JSON line {"op", "args", "lang", "size"}, checks the op against a closed list and every
+value with its own patterns (panel checks are only for convenience), and runs the program with --json and an
+argument list, no shell. Values never start with "-", so none can become an option. The reply is a JSON line
+{"status", "data"}, followed by raw bytes for files (backup).
 
-Долгие операции (перезапуск, остановка, движок, восстановление) идут заданиями через systemd-run: перезапуск
-VPN не должен убивать саму операцию. Одновременно — одно задание (файл-замок, создаётся атомарно).
+Long ops (restart, stop, engine, restore) run as jobs through systemd-run so a VPN restart cannot kill them;
+one job at a time (atomically created lock file).
 """
 
 import json
@@ -27,12 +27,12 @@ import sys
 import tempfile
 import time
 
-from .util import atomic_write
 from . import limits
+from .util import atomic_write
 
-NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,31}")      # строже команд: не с дефиса и не с точки
+NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,31}")      # stricter than the CLI: no leading dash or dot
 MONTH = re.compile(r"[0-9]{4}-[0-9]{2}")
-VALUE = re.compile(r"[\x21-\x7e]{1,200}")                    # значение настройки: печатное, без пробелов
+VALUE = re.compile(r"[\x21-\x7e]{1,200}")                    # setting value: printable, no spaces
 IPV4 = re.compile(r"[0-9]{1,3}(\.[0-9]{1,3}){3}(/32)?")
 DNS = re.compile(r"[0-9a-fA-F.:,]{2,200}")
 JOB_ID = re.compile(r"[0-9a-f]{12}")
@@ -44,12 +44,20 @@ JOB_OPS = ("restart", "start", "stop", "engine", "restore")
 ENGINES = ("kernel", "userspace", "build")
 MAX_HEADER, MAX_UPLOAD = 64 << 10, 64 << 20
 MAX_CONF = 64 << 10
+MAX_REPLY = 8 << 20
+MAX_NAMES = 1000                    # clients in one route.set
+CHUNK = 64 << 10
 CLI_TIMEOUT = 150
-JOB_KEEP = 3600                     # законченные задания хранятся час, потом удаляются
+CONN_TIMEOUT = 15                   # helper side: seconds to receive a request
+UPLOAD_TIMEOUT = 600                # panel side: seconds for a streamed upload
+JOB_KEEP = 3600                     # finished jobs are kept this many seconds
+JOB_GRACE = 5                       # a job without a live unit after this many seconds is lost
+OUTPUT_TAIL = 2000                  # chars of non-JSON command output returned
+JOB_TAIL = 500                      # chars of non-JSON job output returned
 
 
 class Bad(Exception):
-    """Неверный запрос: в ответ — 400 с ключом ошибки."""
+    """Bad request: answered with 400 and the error key."""
 
     def __init__(self, key, message=""):
         super().__init__(key)
@@ -60,7 +68,7 @@ def socket_path(package) -> str:
     return f"/run/{package}-helper.sock"
 
 
-# ---------- проверки значений ----------
+# ---------- value checks ----------
 def _name(v, what="bad_name"):
     v = v if isinstance(v, str) else ""
     if not NAME.fullmatch(v):
@@ -69,12 +77,10 @@ def _name(v, what="bad_name"):
 
 
 def _country(v):
-    """Код страны (две латинские буквы) или auto."""
+    """Two-letter country code or auto."""
     if not isinstance(v, str) or not re.fullmatch(r"[A-Za-z]{2}|auto", v):
         raise Bad("bad_value", "country")
     return v.upper() if v != "auto" else v
-
-
 
 
 def _web_allow(a):
@@ -108,10 +114,10 @@ def _opt(args, key, rx, what):
     return v
 
 
-# ---------- операции: имя -> аргументы команды ----------
+# ---------- ops: name → command arguments ----------
 def _client_add(a, proto):
     argv = ["add", _name(a.get("name"))]
-    if isinstance(a.get("dns"), str):           # «8.8.8.8, 1.1.1.1» — как в терминале: пробелы не мешают
+    if isinstance(a.get("dns"), str):           # "8.8.8.8, 1.1.1.1": spaces are fine, as in the terminal
         a = {**a, "dns": re.sub(r"\s+", "", a["dns"]).strip(",")}
     ip, dns = _opt(a, "ip", IPV4, "ip"), _opt(a, "dns", DNS, "dns")
     if ip:
@@ -120,7 +126,7 @@ def _client_add(a, proto):
         argv += ["--dns", dns]
     ka = a.get("keepalive")
     if ka not in (None, ""):
-        if not isinstance(ka, int) or isinstance(ka, bool) or not 0 <= ka <= 65535:
+        if not isinstance(ka, int) or isinstance(ka, bool) or not 0 <= ka <= limits.KEEPALIVE_MAX:
             raise Bad("bad_value", "keepalive")
         argv += ["--keepalive", str(ka)]
     route = a.get("route")
@@ -142,7 +148,7 @@ def _route_set(a, proto):
     if not proto.cascade:
         raise Bad("not_found")
     names = a.get("names")
-    if not isinstance(names, list) or not 1 <= len(names) <= 1000:
+    if not isinstance(names, list) or not 1 <= len(names) <= MAX_NAMES:
         raise Bad("bad_value", "names")
     argv = ["route", *[_name(n) for n in names]]
     if a.get("mode") not in (None, ""):
@@ -168,7 +174,7 @@ def _cascade_set(a, proto):
 def _config_set(a, proto):
     key = _enum(a.get("key"), CONFIG_KEYS)
     value = a.get("value")
-    if isinstance(value, str) and key in ("default_dns", "probe_targets"):     # списки: пробелы после запятых
+    if isinstance(value, str) and key in ("default_dns", "probe_targets"):     # lists: drop spaces after commas
         value = re.sub(r"\s+", "", value).strip(",")
     if not isinstance(value, str) or not VALUE.fullmatch(value) or value.startswith("-"):
         raise Bad("bad_value")
@@ -187,53 +193,54 @@ def _stats(a, proto):
     return argv
 
 
-def _cascade_only(argv):
-    def build(a, proto):
+def _cascade_only(build):
+    """Op of the cascade (awg-manager only); build(args) → argv."""
+    def op(a, proto):
         if not proto.cascade:
             raise Bad("not_found")
-        return list(argv)
-    return build
+        return build(a)
+    return op
 
 
 OPS = {
-    # чтение
+    # read
     "status": lambda a, p: ["status"],
     "list": lambda a, p: ["list"],
     "config.list": lambda a, p: ["config", "list"],
-    "outbound.list": _cascade_only(["outbound", "list"]),
-    "cascade.show": _cascade_only(["cascade"]),
-    "balancer.show": _cascade_only(["balancer"]),
+    "outbound.list": _cascade_only(lambda a: ["outbound", "list"]),
+    "cascade.show": _cascade_only(lambda a: ["cascade"]),
+    "balancer.show": _cascade_only(lambda a: ["balancer"]),
     "stats": _stats,
     "client.show": lambda a, p: ["show", _name(a.get("name"))],
-    # изменения
+    # change
     "client.add": _client_add,
     "client.remove": lambda a, p: ["remove", _name(a.get("name")), "-y"],
     "client.rename": lambda a, p: ["rename", _name(a.get("name")), _name(a.get("new"))],
     "client.reissue": lambda a, p: ["reissue", _name(a.get("name"))],
     "route.set": _route_set,
-    "outbound.remove": lambda a, p: _cascade_only(["outbound", "remove", _name(a.get("name")), "-y"])(a, p),
-    "outbound.rename": lambda a, p: _cascade_only(["outbound", "rename", _name(a.get("name")), _name(a.get("new"))])(a, p),
-    "outbound.geo": lambda a, p: _cascade_only(["outbound", "geo", _name(a.get("name")), _country(a.get("country"))])(a, p),
+    "outbound.remove": _cascade_only(lambda a: ["outbound", "remove", _name(a.get("name")), "-y"]),
+    "outbound.rename": _cascade_only(lambda a: ["outbound", "rename", _name(a.get("name")), _name(a.get("new"))]),
+    "outbound.geo": _cascade_only(lambda a: ["outbound", "geo", _name(a.get("name")), _country(a.get("country"))]),
     "cascade.set": _cascade_set,
-    "balancer.set": lambda a, p: _cascade_only(["balancer", _enum(a.get("mode"), MODES)])(a, p),
+    "balancer.set": _cascade_only(lambda a: ["balancer", _enum(a.get("mode"), MODES)]),
     "config.set": _config_set,
     "collect": lambda a, p: ["collect", "--force"],
 }
 
-# операции самой панели: выполняет программа панели (awg-manager-panel)
+# panel ops, run by the panel program (awg-manager-panel)
 PANEL_OPS = {
     "web.allow": _web_allow,
     "web.set": _web_set,
     "web.confirm": lambda a: ["confirm"],
-    "web.rollback": lambda a: ["rollback"],                 # только после срока пробы — проверяет сама команда
+    "web.rollback": lambda a: ["rollback"],                 # the command itself checks the trial has expired
     "update.show": lambda a: ["update"],
     "update.check": lambda a: ["update", "check"],
-    "update.install": lambda a: ["update", "install"],      # скачать, проверить подпись, запустить установку
+    "update.install": lambda a: ["update", "install"],      # download, verify, start the install
     "services": lambda a: ["services"],
     "service.suggest": lambda a: ["services", _svc_name(a.get("service"))],
     "service.install": lambda a: ["install", _svc_name(a.get("service"))],
     "service.remove": lambda a: ["remove", _svc_name(a.get("service")), "-y"],
-    "service.setup": lambda a: _service_setup(a),
+    "service.setup": lambda a: _service_setup(a),  # noqa: PLW0108 - defined below
 }
 SUBNET = re.compile(r"[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}")
 HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,252}")
@@ -257,7 +264,9 @@ def _service_setup(a):
         if v:
             argv += [f"--{key}", v]
     return argv
-# ответы этих операций содержат приватные ключи клиентов — их помощник отдаёт только в виде конфига
+
+
+# replies of these ops hold client private keys: the helper returns them only inside a config
 CONFIG_OPS = ("client.show", "client.add", "client.reissue")
 
 
@@ -270,11 +279,11 @@ def _clean(op, data):
     if isinstance(client, dict):
         client.pop("private_key", None)
     if op in CONFIG_OPS and op != "client.show":
-        data.pop("config", None)            # конфиг — только по отдельному запросу (показ, QR, файл)
+        data.pop("config", None)            # the config only on explicit request (show, QR, file)
     return data
 
 
-# ---------- запуск команды ----------
+# ---------- running commands ----------
 def _prog(package) -> str:
     own = f"/opt/{package}/bin/{package}"
     return own if os.path.exists(own) else (shutil.which(package) or own)
@@ -297,8 +306,8 @@ def run_cli(package, lang, argv, timeout=CLI_TIMEOUT):
     except subprocess.TimeoutExpired:
         return 504, {"error": "timeout", "message": "command timed out"}
     data = _parse(r.stdout) or _parse(r.stderr)
-    if data is None:                        # команды без JSON: итог по коду возврата
-        text = (r.stdout + r.stderr).strip()[-2000:]
+    if data is None:                        # commands without JSON: result by exit code
+        text = (r.stdout + r.stderr).strip()[-OUTPUT_TAIL:]
         data = {"ok": True, "message": text} if r.returncode == 0 else {"error": "failed", "message": text}
     if "error" in data or r.returncode != 0:
         data.setdefault("error", "failed")
@@ -306,7 +315,7 @@ def run_cli(package, lang, argv, timeout=CLI_TIMEOUT):
     return 200, data
 
 
-# ---------- задания ----------
+# ---------- jobs ----------
 class Jobs:
     def __init__(self, package):
         self.package = package
@@ -325,7 +334,7 @@ class Jobs:
             return None
         rc_file = os.path.join(d, "rc")
         if not os.path.exists(rc_file):
-            if time.time() - meta["started"] > 5 and not _unit_alive(meta["unit"]):
+            if time.time() - meta["started"] > JOB_GRACE and not _unit_alive(meta["unit"]):
                 return {**meta, "state": "failed", "error": {"error": "lost", "message": "job ended without result"}}
             return {**meta, "state": "running"}
 
@@ -337,7 +346,7 @@ class Jobs:
                 return ""
         rc = int(read("rc").strip() or 1)
         out, err = read("out"), read("err")
-        data = _clean("job", _parse(out) or _parse(err) or {"message": (out + err).strip()[-500:]})
+        data = _clean("job", _parse(out) or _parse(err) or {"message": (out + err).strip()[-JOB_TAIL:]})
         meta["finished"] = int(os.path.getmtime(rc_file))
         if rc == 0 and "error" not in data:
             return {**meta, "state": "done", "result": data}
@@ -345,7 +354,7 @@ class Jobs:
         return {**meta, "state": "failed", "error": data}
 
     def current(self):
-        """Идущее задание или None. Замок законченного (или потерянного) задания снимается."""
+        """The running job or None; the lock of a finished (or lost) job is removed."""
         try:
             with open(self.lock) as f:
                 jid = f.read().strip()
@@ -377,7 +386,7 @@ class Jobs:
     def start(self, op, argv, lang, upload=None, prog=None):
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
         self.prune()
-        self.current()                          # снять замок законченного задания
+        self.current()                          # drop the lock of a finished job
         jid = secrets.token_hex(6)
         try:
             fd = os.open(self.lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -392,7 +401,7 @@ class Jobs:
             argv = [os.path.join(d, "upload") if x == "{upload}" else x for x in argv]
         unit = f"{self.package}-job-{jid}"
         cmd = [prog or _prog(self.package), "--json", "--lang", lang, *argv]
-        # итог пишется атомарно; загруженный архив удаляется сразу после задания
+        # the result is written atomically; an uploaded archive is deleted right after the job
         script = 'cd "$1"; shift; "$@" >out 2>err; echo $? >rc.tmp; rm -f upload; mv rc.tmp rc'
         meta = {"id": jid, "op": op, "started": int(time.time()), "unit": unit,
                 "service": os.path.basename(prog) if prog else self.package}
@@ -401,7 +410,7 @@ class Jobs:
         if shutil.which("systemd-run") and os.path.isdir("/run/systemd/system"):
             subprocess.run(["systemd-run", "--quiet", "--collect", f"--unit={unit}", *base], check=False,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:                                   # без systemd: отдельный сеанс
+        else:                                   # no systemd: a separate session
             subprocess.Popen(base, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return 202, {"id": jid, "op": op}
 
@@ -412,9 +421,9 @@ def _unit_alive(unit) -> bool:
     return subprocess.run(["systemctl", "is-active", "--quiet", unit], check=False).returncode == 0
 
 
-# ---------- соединение ----------
+# ---------- connection ----------
 def _peer_ok(sock, package) -> bool:
-    """Собеседник — root или пользователь панели (права сокета это уже гарантируют, здесь — вторая проверка)."""
+    """The peer is root or the panel user (socket permissions ensure it; this is a second check)."""
     try:
         creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
         _, uid, _ = struct.unpack("3i", creds)
@@ -432,7 +441,7 @@ def _peer_ok(sock, package) -> bool:
 def _read_line(sock, limit):
     buf = b""
     while b"\n" not in buf:
-        chunk = sock.recv(4096)
+        chunk = sock.recv(CHUNK)
         if not chunk:
             break
         buf += chunk
@@ -460,7 +469,7 @@ def _receive_upload(sock, rest, size, dirpath):
             f.write(rest[:size])
             left = size - len(rest[:size])
             while left:
-                chunk = sock.recv(min(left, 1 << 16))
+                chunk = sock.recv(min(left, CHUNK))
                 if not chunk:
                     raise Bad("bad_value", "upload incomplete")
                 f.write(chunk)
@@ -473,7 +482,7 @@ def _receive_upload(sock, rest, size, dirpath):
 
 
 def _service(req):
-    """Сервис запроса: из закрытого списка и установленный."""
+    """The request's service: from the closed list and installed."""
     from . import services
     from .proto import PROTOS
     p = PROTOS.get(req.get("svc")) if isinstance(req.get("svc"), str) else None
@@ -484,7 +493,7 @@ def _service(req):
 
 def handle(ctx, sock):
     package = ctx.proto.package
-    sock.settimeout(15)
+    sock.settimeout(CONN_TIMEOUT)
     if not _peer_ok(sock, package):
         return
     try:
@@ -509,14 +518,14 @@ def handle(ctx, sock):
             j = jobs.get(jid) if isinstance(jid, str) and JOB_ID.fullmatch(jid) else None
             _send(sock, 200 if j else 404, j or {"error": "not_found"})
             return
-        proto = _service(req)                   # остальное — операции сервиса
+        proto = _service(req)                   # the rest are service ops
         svc = proto.package
         if op == "overview":
             code, data = run_cli(svc, "en", ["_snapshot"])
             if code == 200:
                 j = jobs.current()
                 data["busy"] = {"op": j["op"], "since": j["started"], "id": j["id"]} if j else None
-                data["now"] = int(time.time())      # время сервера: «давность» рукопожатий без учёта часов браузера
+                data["now"] = int(time.time())      # server time: handshake age independent of the browser clock
             _send(sock, code, _clean(op, data))
         elif op in OPS:
             code, data = run_cli(svc, lang, OPS[op](args, proto))
@@ -527,7 +536,7 @@ def handle(ctx, sock):
             name, conf = _name(args.get("name")), args.get("conf")
             if not isinstance(conf, str) or not conf.strip() or len(conf) > MAX_CONF:
                 raise Bad("bad_value", "conf")
-            with tempfile.TemporaryDirectory() as tmp:          # каталог 0700: ключ outbound'а не виден другим
+            with tempfile.TemporaryDirectory() as tmp:          # 0700 dir: the outbound key stays private
                 f = os.path.join(tmp, "outbound.conf")
                 with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
                     fh.write(conf)
@@ -553,7 +562,7 @@ def handle(ctx, sock):
                 size = req.get("size")
                 if not isinstance(size, int) or not 0 < size <= MAX_UPLOAD:
                     raise Bad("bad_value", "size")
-                if jobs.current():              # не принимать архив, если всё равно откажем
+                if jobs.current():              # do not accept an archive that would be refused anyway
                     raise Bad("job_running")
                 upload = _receive_upload(sock, rest, size, os.path.dirname(jobs.dir))
                 argv = ["restore", "{upload}", "-y"]
@@ -573,7 +582,7 @@ def handle(ctx, sock):
 
 
 def serve(ctx):
-    """Точка входа службы: соединение — дескриптор 0 (systemd Accept=yes, StandardInput=socket)."""
+    """Unit entry point: the connection is fd 0 (systemd Accept=yes, StandardInput=socket)."""
     try:
         sock = socket.socket(fileno=0)
     except OSError:
@@ -588,9 +597,9 @@ def serve(ctx):
             pass
 
 
-# ---------- клиент (на стороне панели) ----------
+# ---------- client (panel side) ----------
 def call(package, op, args=None, lang="en", body=None, timeout=CLI_TIMEOUT + 15, svc=None):
-    """Запрос помощнику (svc — сервис для его операций). Возвращает (status, data, bytes|None)."""
+    """Request to the helper (svc: service of service ops). → (status, data, bytes|None)."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
@@ -608,8 +617,8 @@ def call(package, op, args=None, lang="en", body=None, timeout=CLI_TIMEOUT + 15,
         s.close()
 
 
-def call_stream(package, op, args, lang, size, reader, timeout=600, svc=None):
-    """Запрос с телом, которое читается частями из reader (загрузка архива) — без копии в памяти."""
+def call_stream(package, op, args, lang, size, reader, timeout=UPLOAD_TIMEOUT, svc=None):
+    """Request whose body is read in chunks from reader (archive upload), never held in memory."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
@@ -617,7 +626,7 @@ def call_stream(package, op, args, lang, size, reader, timeout=600, svc=None):
         s.sendall(json.dumps({"op": op, "args": args, "lang": lang, "size": size, "svc": svc}).encode() + b"\n")
         left = size
         while left:
-            chunk = reader(min(left, 1 << 16))
+            chunk = reader(min(left, CHUNK))
             if not chunk:
                 raise ValueError("short body")
             s.sendall(chunk)
@@ -630,14 +639,14 @@ def call_stream(package, op, args, lang, size, reader, timeout=600, svc=None):
 
 
 def _read_reply(s):
-    line, rest = _read_line(s, 8 << 20)
+    line, rest = _read_line(s, MAX_REPLY)
     head = json.loads(line)
     body = None
     if "size" in head:
         size = int(head["size"])
         chunks, got = [rest], len(rest)
         while got < size:
-            chunk = s.recv(min(size - got, 1 << 16))
+            chunk = s.recv(min(size - got, CHUNK))
             if not chunk:
                 raise ValueError("short reply")
             chunks.append(chunk)

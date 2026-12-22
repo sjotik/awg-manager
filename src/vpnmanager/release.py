@@ -1,12 +1,12 @@
-"""Пакеты из релизов проекта на GitHub: найти релиз, скачать, проверить подпись и сумму, место на диске, поставить.
-Общее для обновлений (update) и установки сервиса из панели (awg-manager-panel install).
+"""Packages from the project's GitHub releases: find, download, verify signature and sums, check disk space,
+install. Shared by update and by service install from the panel.
 
-Подлинность: SHA256SUMS релиза подписан ключом автора (SHA256SUMS.asc), открытый ключ лежит в каждом пакете
-(share/release-key.gpg). Проверяет то же, чем apt проверяет репозитории: gpgv (Debian 12, Ubuntu) или sqv
-(Debian 13). Нет подписи, подпись чужая, сумма или имя пакета не сходятся — ничего не ставится.
-Ставит apt-get отдельной службой systemd: пакеты перезапускают панель и помощника, которые установку запустили.
+Authenticity: the release SHA256SUMS is signed by the author (SHA256SUMS.asc); the public key ships in every
+package (share/release-key.gpg) and is checked with what apt uses: gpgv (Debian 12, Ubuntu) or sqv (Debian 13).
+No signature, a foreign one, or a mismatching sum/package name → nothing is installed. apt-get runs as a separate
+systemd unit because the packages restart the panel and helper that started the install.
 
-/etc/awg-manager/release-source (только для стендов и тестов): api= — адрес вместо API GitHub, keyring= — ключ.
+/etc/awg-manager/release-source (test beds only): api= replaces the GitHub API, keyring= the key.
 """
 
 import hashlib
@@ -19,21 +19,23 @@ import time
 import urllib.error
 import urllib.request
 
-from . import __version__, system
-from .util import Fail, read_kv
-from . import limits
+from . import __version__, limits, system
+from .util import EXIT_USAGE, Fail, read_kv
 
 REPO = "sjotik/awg-manager"
 API = f"https://api.github.com/repos/{REPO}/releases"
 SOURCE_FILE = "/etc/awg-manager/release-source"
-PACKAGES = ("awg-manager", "wg-manager", "awg-manager-panel")     # всё, что выпускает проект
+PACKAGES = ("awg-manager", "wg-manager", "awg-manager-panel")     # everything the project releases
 VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
-DEB = re.compile(r"(awg-manager|wg-manager|awg-manager-panel)_\d+\.\d+\.\d+_[a-z0-9]+\.deb")
+DEB = re.compile(rf"({'|'.join(PACKAGES)})_\d+\.\d+\.\d+_[a-z0-9]+\.deb")
+ERR_TAIL = 300                  # chars of tool output kept in an error
+CHUNK = 1 << 20
 
 
 def source(root) -> dict:
     s = read_kv(SOURCE_FILE) if os.path.isfile(SOURCE_FILE) else {}
-    return {"api": (s.get("api") or API).rstrip("/"), "keyring": s.get("keyring") or os.path.join(root, "share", "release-key.gpg")}
+    return {"api": (s.get("api") or API).rstrip("/"),
+            "keyring": s.get("keyring") or os.path.join(root, "share", "release-key.gpg")}
 
 
 def parse_version(v):
@@ -42,20 +44,25 @@ def parse_version(v):
 
 
 def installed_version(package):
-    """Версия установленного пакета или None."""
+    """Installed package version or None."""
     out = system.run(["dpkg-query", "-W", "-f", "${db:Status-Abbrev}|${Version}", package], check=False).strip()
     st, _, ver = out.partition("|")
     return ver if st.startswith("ii") and parse_version(ver) else None
 
 
 def arch(package) -> str:
-    if package != "awg-manager":                # wg-manager и панель — без бинарников
+    if package != "awg-manager":                # wg-manager and the panel ship no binaries
         return "all"
     return system.run(["dpkg", "--print-architecture"], check=False).strip() or "amd64"
 
 
 def deb_name(package, version) -> str:
     return f"{package}_{version}_{arch(package)}.deb"
+
+
+def _private(path, mode):
+    """Open a file created as 0600."""
+    return open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), mode)
 
 
 def _get(url, limit, accept="application/octet-stream"):
@@ -68,13 +75,14 @@ def _get(url, limit, accept="application/octet-stream"):
 
 
 def fetch(root, version=None) -> dict:
-    """Релиз: последний или заданной версии. {version, url, assets{имя: адрес}, signed}."""
+    """Latest release or the given version: {version, url, assets {name: url}, signed}."""
     api = source(root)["api"]
     url = f"{api}/tags/v{version}" if version else f"{api}/latest"
     try:
         rel = json.loads(_get(url, limits.RELEASE_MAX_JSON, "application/vnd.github+json"))
     except urllib.error.HTTPError as e:
-        raise Fail("release_not_found", version or "latest") if e.code == 404 else Fail("update_check_failed", e) from None
+        err = Fail("release_not_found", version or "latest") if e.code == 404 else Fail("update_check_failed", e)
+        raise err from None
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise Fail("update_check_failed", getattr(e, "reason", None) or e) from None
     ver = parse_version(rel.get("tag_name"))
@@ -90,7 +98,7 @@ def _verify_sig(root, sums, sig, version):
     keyring = source(root)["keyring"]
     if not os.path.isfile(keyring):
         raise Fail("update_no_key")
-    tool = shutil.which("gpgv") or shutil.which("sqv")      # тем же, чем apt проверяет репозитории
+    tool = shutil.which("gpgv") or shutil.which("sqv")      # what apt uses for repositories
     if not tool:
         raise Fail("update_no_gpgv")
     r = subprocess.run([tool, "--keyring", os.path.realpath(keyring), sig, sums], capture_output=True, text=True)
@@ -101,31 +109,33 @@ def _verify_sig(root, sums, sig, version):
 def _sha256(path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
+        for chunk in iter(lambda: f.read(CHUNK), b""):
             h.update(chunk)
     return h.hexdigest()
 
 
 def download(root, rel, packages, workdir) -> list:
-    """Скачать пакеты релиза в workdir и проверить: подпись SHA256SUMS, суммы, имя и версию в пакете."""
+    """Download release packages to workdir and verify the SHA256SUMS signature, sums, package name and version."""
     version = rel["version"]
     if not rel["signed"]:
         raise Fail("update_unsigned", version)
     names = [deb_name(p, version) for p in packages]
-    for n in names + ["SHA256SUMS"]:
+    for n in [*names, "SHA256SUMS"]:
         if not rel["assets"].get(n):
             raise Fail("update_no_asset", version, n)
     os.makedirs(workdir, mode=0o700, exist_ok=True)
     os.chmod(workdir, 0o700)
-    for f in os.listdir(workdir):               # прежние загрузки
+    for f in os.listdir(workdir):               # earlier downloads
         if f.endswith(".deb") or f.startswith("SHA256SUMS"):
             os.unlink(os.path.join(workdir, f))
     files = {}
     try:
-        for n, limit in [(n, limits.RELEASE_MAX_DEB) for n in names] + [("SHA256SUMS", limits.RELEASE_MAX_SMALL), ("SHA256SUMS.asc", limits.RELEASE_MAX_SMALL)]:
+        wanted = [(n, limits.RELEASE_MAX_DEB) for n in names]
+        wanted += [(n, limits.RELEASE_MAX_SMALL) for n in ("SHA256SUMS", "SHA256SUMS.asc")]
+        for n, limit in wanted:
             path = os.path.join(workdir, n)
             data = _get(rel["assets"][n], limit)
-            with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
+            with _private(path, "wb") as fh:
                 fh.write(data)
             files[n] = path
     except (urllib.error.URLError, OSError) as e:
@@ -153,18 +163,19 @@ def _field(text, name) -> int:
 
 
 def check_space(debs):
-    """Хватит ли места. Только симуляция apt (-s): ничего не ставится, даже если apt не задал бы вопросов.
-    Размер — пакеты проекта после распаковки, плюс зависимости (их загрузка и распаковка по apt-cache), плюс запас."""
+    """Is there enough disk space. Only simulates apt (-s), so nothing gets installed. Need = unpacked project
+    packages + dependencies (download and unpacked size from apt-cache) + margin."""
     env = {**os.environ, "LC_ALL": "C", "LANG": "C", "DEBIAN_FRONTEND": "noninteractive"}
     r = subprocess.run(["apt-get", "install", "-s", *debs], capture_output=True, text=True, env=env,
                        stdin=subprocess.DEVNULL)
     errors = [x for x in (r.stdout + r.stderr).splitlines() if x.startswith("E:")]
-    if errors or r.returncode != 0:            # зависимости не ставятся (нет пакета, конфликт, нет сети)
-        raise Fail("install_deps_failed", (errors or [(r.stderr or r.stdout).strip()[-300:]])[-1][:300])
+    if errors or r.returncode != 0:            # dependencies cannot be installed (missing, conflict, no network)
+        raise Fail("install_deps_failed", (errors or [(r.stderr or r.stdout).strip()[-ERR_TAIL:]])[-1][:ERR_TAIL])
     own = {}
     for d in debs:
         info = system.run(["dpkg-deb", "-f", d, "Package", "Installed-Size"], check=False)
-        own[re.search(r"^Package: (\S+)", info, re.M).group(1) if "Package: " in info else d] = _field(info, "Installed-Size") << 10
+        m = re.search(r"^Package: (\S+)", info, re.M)
+        own[m.group(1) if m else d] = _field(info, "Installed-Size") << 10
     need = sum(own.values())
     for name, ver in re.findall(r"^Inst (\S+) (?:\[[^\]]*\] )?\((\S+)", r.stdout, re.M):
         if name in own:
@@ -179,48 +190,50 @@ def check_space(debs):
     return need
 
 
-def start_install(root, prog, unit, debs):
-    """apt-get install отдельной службой: `prog update apply ПАКЕТ…` (итог пишет сама команда)."""
-    r = subprocess.run(["systemd-run", "--quiet", "--collect", f"--unit={unit}", f"--property=TimeoutStartSec={limits.INSTALL_TIMEOUT}",
-                        os.path.join(root, "bin", prog), "update", "apply", *debs], capture_output=True, text=True)
+def _start(root, prog, unit, *args):
+    """Run `prog update ARGS…` as a separate systemd unit; the command records its own result."""
+    r = subprocess.run(["systemd-run", "--quiet", "--collect", f"--unit={unit}",
+                        f"--property=TimeoutStartSec={limits.INSTALL_TIMEOUT}",
+                        os.path.join(root, "bin", prog), "update", *args], capture_output=True, text=True)
     if r.returncode != 0:
-        raise Fail("update_start_failed", (r.stderr or r.stdout).strip()[-300:])
+        raise Fail("update_start_failed", (r.stderr or r.stdout).strip()[-ERR_TAIL:])
 
 
-def apply(workdir, debs, env_extra=None) -> tuple:
-    """Служба установки: поставить проверенные пакеты. Возвращает (успех, журнал)."""
-    d = os.path.realpath(workdir)
-    paths = [os.path.realpath(x) for x in debs]
-    if not paths or any(os.path.dirname(x) != d or not DEB.fullmatch(os.path.basename(x)) for x in paths):
-        raise Fail("bad_args", "update apply FILE…", code=2)
-    log = os.path.join(d, "install.log")
-    env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive", **(env_extra or {})}
-    with open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
-        r = subprocess.run(["apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confold", *paths],
-                           stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
-    if r.returncode == 0:
-        for x in paths:
-            os.unlink(x)
-    return r.returncode == 0, log
+def start_install(root, prog, unit, debs):
+    _start(root, prog, unit, "apply", *debs)
 
 
 def start_purge(root, prog, unit, package):
-    """apt-get purge отдельной службой: `prog update purge ПАКЕТ` (итог пишет сама команда)."""
-    r = subprocess.run(["systemd-run", "--quiet", "--collect", f"--unit={unit}", f"--property=TimeoutStartSec={limits.INSTALL_TIMEOUT}",
-                        os.path.join(root, "bin", prog), "update", "purge", package], capture_output=True, text=True)
-    if r.returncode != 0:
-        raise Fail("update_start_failed", (r.stderr or r.stdout).strip()[-300:])
+    _start(root, prog, unit, "purge", package)
+
+
+def _apt(log, args, env_extra=None) -> bool:
+    """apt-get ARGS non-interactively with output to a private log."""
+    env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive", **(env_extra or {})}
+    with _private(log, "w") as out:
+        return subprocess.run(["apt-get", *args], stdout=out, stderr=subprocess.STDOUT,
+                              stdin=subprocess.DEVNULL, env=env).returncode == 0
+
+
+def apply(workdir, debs, env_extra=None) -> tuple:
+    """Install unit: install the verified packages. → (ok, log path)."""
+    d = os.path.realpath(workdir)
+    paths = [os.path.realpath(x) for x in debs]
+    if not paths or any(os.path.dirname(x) != d or not DEB.fullmatch(os.path.basename(x)) for x in paths):
+        raise Fail("bad_args", "update apply FILE…", code=EXIT_USAGE)
+    log = os.path.join(d, "install.log")
+    ok = _apt(log, ["install", "-y", "-o", "Dpkg::Options::=--force-confold", *paths], env_extra)
+    if ok:
+        for x in paths:
+            os.unlink(x)
+    return ok, log
 
 
 def purge(workdir, package) -> tuple:
-    """Служба удаления: apt-get purge пакета сервиса. Возвращает (успех, журнал)."""
+    """Removal unit: apt-get purge of a service package. → (ok, log path)."""
     os.makedirs(workdir, mode=0o700, exist_ok=True)
     log = os.path.join(os.path.realpath(workdir), "remove.log")
-    env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
-    with open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
-        r = subprocess.run(["apt-get", "purge", "-y", package], stdout=out, stderr=subprocess.STDOUT,
-                           stdin=subprocess.DEVNULL, env=env)
-    return r.returncode == 0, log
+    return _apt(log, ["purge", "-y", package]), log
 
 
 def now() -> int:

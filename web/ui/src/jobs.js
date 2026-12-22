@@ -1,4 +1,4 @@
-// Долгие операции из интерфейса: подтверждение, задание, плашка, итог
+// Long operations from the UI: confirm, job, progress bar, result
 import { reactive } from 'vue'
 import { runJob } from './api.js'
 import { t } from './i18n.js'

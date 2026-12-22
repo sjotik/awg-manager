@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# Тесты import и import --rollback: подхват существующей установки.
-#   tests/import_tests.sh awg|wg [образ]
+# import and import --rollback: taking over an existing installation.
+#   tests/import_tests.sh awg|wg [image]
 #
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -11,9 +11,9 @@ BASE="${2:-debian:trixie}"
 PKG="$PROTO-manager"
 ROOT="/opt/$PKG"
 CLIENTS="$ROOT/clients/clients.csv"
-SRV_IP=172.30.0.10
-SRV_OUT=172.31.0.10
-NET_IP=172.31.0.20
+SRV_IP=172.22.0.10
+SRV_OUT=172.23.0.10
+NET_IP=172.23.0.20
 if [[ $PROTO == awg ]]; then LDIR=/etc/amnezia/amneziawg; LIFACE=awg9; TOOL=awg; else LDIR=/etc/wireguard; LIFACE=wg9; TOOL=wg; fi
 LCONF="$LDIR/$LIFACE.conf"
 LUNIT="$PROTO-quick@$LIFACE"
@@ -26,10 +26,10 @@ bad()  { FAIL=$((FAIL+1)); FAILED+=("$1"); printf '  \033[31mFAIL\033[0m %s\n' "
 check(){ local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
 eq()   { [[ "$1" == "$2" ]] && ok "$3" || bad "$3" "ожидалось: [$2], получено: [$1]"; }
 section(){ printf '\n\033[1m== %s\033[0m\n' "$1"; }
-srv()  { docker exec -i vpnm-server bash -c "$1"; }
-M()    { docker exec -i vpnm-server "$PKG" "$@"; }
-via_vpn_ip() { docker exec vpnm-client1 curl -s -m 8 "http://$NET_IP:8000/ip"; }
-wait_vpn() {   # после переключения служб клиенту нужно время на новое рукопожатие
+srv()  { docker exec -i vpnt-server bash -c "$1"; }
+M()    { docker exec -i vpnt-server "$PKG" "$@"; }
+via_vpn_ip() { docker exec vpnt-client1 curl -s -m 8 "http://$NET_IP:8000/ip"; }
+wait_vpn() {   # after switching units the client needs time for a new handshake
     for _ in $(seq 1 15); do [[ "$(via_vpn_ip)" == "$SRV_OUT" ]] && break; sleep 2; done
     via_vpn_ip
 }
@@ -37,7 +37,7 @@ wait_vpn() {   # после переключения служб клиенту �
 ./env.sh down; ./env.sh up "$BASE" || { echo "стенд не поднялся"; exit 1; }
 [[ -n "${KEEP:-}" ]] || trap './env.sh down' EXIT
 
-# ---------- «чужая» установка ----------
+# ---------- foreign installation ----------
 section "Подготовка: существующая установка $LUNIT"
 srv "apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables iproute2 python3 >/dev/null 2>&1"
 if [[ $PROTO == awg ]]; then
@@ -61,11 +61,11 @@ else
     srv "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq wireguard-tools >/dev/null 2>&1"
 fi
 key()  { srv "$TOOL genkey"; }
-pub()  { docker exec -i vpnm-server bash -c "$TOOL pubkey" <<< "$1"; }
+pub()  { docker exec -i vpnt-server bash -c "$TOOL pubkey" <<< "$1"; }
 SK=$(key); SP=$(pub "$SK")
-AK=$(key); AP=$(pub "$AK")                # клиент A — без имени, с PSK
-BK=$(key); BP=$(pub "$BK")                # клиент B — с комментарием-именем, IPv4 + IPv6
-RK=$(key); RP=$(pub "$RK")                # роутер с подсетью за ним
+AK=$(key); AP=$(pub "$AK")                # client A: no name, with PSK
+BK=$(key); BP=$(pub "$BK")                # client B: name in a comment, IPv4 + IPv6
+RK=$(key); RP=$(pub "$RK")                # router with a subnet behind it
 PSK=$(srv "$TOOL genpsk")
 OBF=""; [[ $PROTO == awg ]] && OBF=$'Jc = 3\nJmin = 50\nJmax = 1000\nS1 = 33\nS2 = 77\nH1 = 1111111\nH2 = 2222222\nH3 = 3333333\nH4 = 4444444\nS3 = 21\nS4 = 13'
 srv "cat > $LCONF" <<EOF
@@ -95,23 +95,23 @@ AllowedIPs = 10.20.0.4/32, 192.168.50.0/24
 EOF
 srv "chmod 600 $LCONF; ufw --force enable >/dev/null; ufw allow 51777/udp comment legacy >/dev/null; ufw route allow in on $LIFACE out on eth0 >/dev/null; sysctl -qw net.ipv4.ip_forward=1; systemctl enable --now $LUNIT >/dev/null 2>&1"
 eq "$(srv "systemctl is-active $LUNIT")" active "штатная служба работает"
-cat_client() {  # конфиг клиента A для чужой установки
+cat_client() {  # client A config for the foreign installation
     printf '[Interface]\nPrivateKey = %s\nAddress = 10.20.0.2/32\n%s\n\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nEndpoint = %s:51777\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n' "$AK" "$OBF" "$SP" "$PSK" "$SRV_IP"
 }
 if [[ $PROTO == awg ]]; then
-    cat_client | docker exec -i vpnm-client1 bash -c 'cat > /etc/amnezia/amneziawg/awg0.conf; chmod 600 /etc/amnezia/amneziawg/awg0.conf; WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go WG_SUDO=1 awg-quick up awg0 >/dev/null 2>&1'
+    cat_client | docker exec -i vpnt-client1 bash -c 'cat > /etc/amnezia/amneziawg/awg0.conf; chmod 600 /etc/amnezia/amneziawg/awg0.conf; WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go WG_SUDO=1 awg-quick up awg0 >/dev/null 2>&1'
 else
-    cat_client | docker exec -i vpnm-client1 bash -c 'cat > /etc/wireguard/wg0.conf; chmod 600 /etc/wireguard/wg0.conf; wg-quick up wg0 >/dev/null 2>&1'
+    cat_client | docker exec -i vpnt-client1 bash -c 'cat > /etc/wireguard/wg0.conf; chmod 600 /etc/wireguard/wg0.conf; wg-quick up wg0 >/dev/null 2>&1'
 fi
 eq "$(via_vpn_ip)" "$SRV_OUT" "клиент A работает через чужую установку"
 LMD5=$(srv "md5sum $LCONF")
 
-# ---------- конфликт setup ----------
+# ---------- setup conflict ----------
 srv "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $DEB_IN >/dev/null 2>&1"
 section "setup при работающей штатной службе — отказ с подсказкой import"
-# Штатная служба другого интерфейса не мешает; проверим конфликт на интерфейсе менеджера
+# A stock unit of another interface does not matter; test the conflict on the manager's interface
 out=$(srv "ip link add ${PROTO}0 type dummy 2>/dev/null || true; $PKG setup -y --lang ru --subnet 10.66.66.0/24 --port 51888 --iface eth0 --endpoint $SRV_IP --dns 1.1.1.1 --qr no 2>&1; ip link del ${PROTO}0 2>/dev/null || true"); rc=$?
-check "интерфейс ${PROTO}0 занят: отказ и подсказка import" bash -c "grep -q 'import' <<< \"\$1\" && ! docker exec vpnm-server test -s $ROOT/etc/${PROTO}0.conf" _ "$out"
+check "интерфейс ${PROTO}0 занят: отказ и подсказка import" bash -c "grep -q 'import' <<< \"\$1\" && ! docker exec vpnt-server test -s $ROOT/etc/${PROTO}0.conf" _ "$out"
 
 section "Отказ при другой панели"
 srv "nohup bash -c 'exec -a /opt/WGDashboard/src/dashboard.py sleep 60' >/dev/null 2>&1 &"; sleep 1
@@ -143,7 +143,7 @@ section "Работа с подхваченными клиентами"
 out=$(M show phone-a 2>&1); rc=$?
 check "show подхваченного: нет ключа, подсказка reissue" bash -c "(( $rc == 1 )) && grep -q 'reissue' <<< \"\$1\"" _ "$out"
 out=$(M list 2>&1)
-check "list показывает подхваченных с источником «подхвачен»" bash -c "grep -qE '^phone-a .* подхвачен\$' <<< \"\$1\" && grep -qE '^office-router .* подхвачен\$' <<< \"\$1\"" _ "$out"
+check "list показывает подхваченных с источником «подхвачен»" bash -c "grep -qE '^phone-a .* подхвачен( |\$)' <<< \"\$1\" && grep -qE '^office-router .* подхвачен( |\$)' <<< \"\$1\"" _ "$out"
 M add newbie >/dev/null 2>&1
 eq "$(srv "awk -F, '\$1==\"newbie\"{print \$5}' $CLIENTS")" "10.20.0.5/32" "новый клиент получил свободный адрес подсети"
 check "конфиг нового клиента: Endpoint и обфускация сервера" srv "grep -q ':51777\$' $ROOT/clients/newbie.conf"

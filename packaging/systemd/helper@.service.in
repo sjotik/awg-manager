@@ -3,7 +3,7 @@ Description=@TITLE@ web panel helper (@PKG@)
 Documentation=@HOMEPAGE@
 
 [Service]
-# одна операция панели: проверка по закрытому списку и вызов @PKG@ с --json
+# one panel op: checked against a closed list, then @PKG@ runs with --json
 ExecStart=@ROOT@/bin/@PKG@ _helper
 StandardInput=socket
 StandardOutput=socket

@@ -1,4 +1,4 @@
-// Маршруты в хеше (#/clients/alice?route=direct): работают под любым путём панели, серверу не нужно знать о них.
+// Hash routes (#/clients/alice?route=direct) work under any panel path; the server does not know them.
 import { reactive } from 'vue'
 import { confirmLeave } from './ui.js'
 
@@ -17,7 +17,7 @@ let current = location.hash
 addEventListener('hashchange', async () => {
   if (location.hash === current) return
   const target = location.hash
-  if (!(await confirmLeave())) {          // несохранённые правки: остаться — вернуть прежний адрес
+  if (!(await confirmLeave())) {          // unsaved edits: on stay restore the previous address
     history.replaceState(null, '', current)
     return
   }

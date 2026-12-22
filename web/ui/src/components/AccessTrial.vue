@@ -1,14 +1,15 @@
 <script setup>
-// Баннер пробной смены доступа: новые режим/порт действуют, пока их не подтвердят; иначе откат по таймеру
+// Trial access banner: the new mode/port stay only if confirmed, otherwise the timer rolls back
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { t } from '../i18n.js'
 import { api } from '../api.js'
 import { attempt } from '../ui.js'
 import { access, loadAccess, serverNow } from '../access.js'
+import { CLOCK_TICK_MS } from '../limits.js'
 
 const now = ref(serverNow())
 let timer = null
-onMounted(() => { loadAccess(); timer = setInterval(() => { now.value = serverNow() }, 1000) })
+onMounted(() => { loadAccess(); timer = setInterval(() => { now.value = serverNow() }, CLOCK_TICK_MS) })
 onUnmounted(() => clearInterval(timer))
 const left = computed(() => (access.info?.trial_until ? access.info.trial_until - now.value : 0))
 const busy = ref(false)

@@ -1,5 +1,5 @@
 <script setup>
-// Выбор маршрута: каскад / напрямую / через outbound + резерв. names — один клиент или несколько (массово)
+// Route picker: cascade / direct / via outbound + fallback. names: one client or many (bulk)
 import { computed, reactive, watch } from 'vue'
 import { t } from '../i18n.js'
 import { api } from '../api.js'
@@ -17,8 +17,8 @@ const init = () => ({
 const form = reactive(init())
 const saved = reactive({ ...form })
 const busy = reactive({ v: false })
-// данные с сервера приходят каждые несколько секунд: форму обновляем, только если маршрут правда изменился
-// и в форме нет несохранённого выбора — иначе обновление сбросит выбор до «Сохранить»
+// server data arrives every few seconds: update the form only if the route really changed and there is
+// no unsaved choice, otherwise a refresh would reset it before Save
 watch(() => JSON.stringify(props.current || {}), (v, old) => {
   if (v === old || dirty()) return
   Object.assign(form, init()); Object.assign(saved, form)
@@ -35,7 +35,7 @@ const now = computed(() => {
 })
 
 async function save() {
-  busy.v = true                        // предупреждение о «напрямую» — подписью у варианта, без окна
+  busy.v = true                        // the direct warning is a caption on the option, no dialog
   const body = { names: props.names, mode: form.mode, outbound: form.mode === 'outbound' ? form.outbound : null,
     fallback: form.mode === 'outbound' ? form.fallback : null }
   const r = await attempt(() => api('routes', { method: 'POST', body }), t('done'))

@@ -7,19 +7,19 @@ case "$1" in
     purge)
         if [ -d /opt/@PKG@ ]; then
             backup="/root/@PKG@-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
-            # umask 077: архив с ключами сразу создаётся с правами 600
+            # umask 077: the archive with keys is created as 600
             if (umask 077; tar -czf "$backup" --exclude=@PKG@/engine --exclude=@PKG@/kmod -C /opt @PKG@) 2>/dev/null; then
                 echo "@PKG@: backup saved to $backup"
                 rm -rf /opt/@PKG@
             else
-                # без копии данные не удаляем: ключи сервера и клиентов не восстановить
+                # never delete data without a backup: server and client keys cannot be recovered
                 rm -f "$backup"
                 echo "@PKG@: could not save a backup to /root, data kept in /opt/@PKG@" >&2
             fi
         fi
-        # отметка Persistent-таймера сбора трафика: systemd её сам не удаляет
+        # stamp of the persistent traffic timer: systemd does not remove it
         rm -f /var/lib/systemd/timers/stamp-@PKG@-collect.timer
-        # пустой каталог сокетов движка amneziawg-go (если остался)
+        # empty amneziawg-go socket directory, if left
         rmdir /run/amneziawg 2>/dev/null || true
         systemctl daemon-reload >/dev/null 2>&1 || true
         ;;

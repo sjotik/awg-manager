@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""«Интернет» для тестов: файлы точного размера, приём загрузок, адрес отправителя."""
+"""The "internet" for tests: exact-size files, upload sink, sender address."""
 import http.server, os, socketserver
 
 FILES = os.environ.get("FILES_DIR", "/srv")

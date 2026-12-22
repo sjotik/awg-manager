@@ -1,20 +1,20 @@
-"""Веб-панель (служебная команда _web, служба <пакет>-web): интерфейс из каталога web/ и API.
+"""Web panel (internal command _web, unit <package>-web): the UI from web/ and the API.
 
-Панель работает от отдельного пользователя <пакет>-web без прав: всё, что требует root, она просит у помощника
-(helper.py) через сокет, а он сам проверяет каждую операцию. Взлом панели не даёт root.
+The panel runs as the unprivileged user <package>-web; anything needing root goes to the helper (helper.py)
+over a socket, and the helper validates every op itself. Breaking into the panel does not give root.
 
-Настройки — panel/web.conf (пишет команда web от root, панель только читает): режим local | public, адрес,
-порт, секретный путь, имена хоста, TLS. Сертификат и ключ — копия в panel/cert (кладёт команда web). Вход —
-логин и пароль (panel/state/auth.json, PBKDF2; поколение gen меняется при любой смене, в том числе из
-терминала, — все сессии с прежним поколением тут же недействительны).
+Settings: panel/web.conf (written by root via the CLI, read-only here): mode local | public, address, port,
+secret path, host names, TLS; cert and key are copied to panel/cert. Login: user and password
+(panel/state/auth.json, PBKDF2); the generation "gen" changes on every change, terminal included, which
+invalidates all older sessions at once.
 
-Защита: панель отвечает только внутри секретного пути (снаружи — 404) и только на разрешённые имена хоста;
-TLS-рукопожатие — в рабочем потоке с таймаутом; таймаут на чтение, лимит соединений всего и с адреса;
-тело до входа — 4 КБ, после — 64 КБ (архив восстановления — потоком к помощнику). Неудачные входы ограничены
-по адресу, по подсети и в целом, попытка учитывается до проверки пароля; браузер, из которого уже входили
-(cookie устройства), общие ограничения не задевают — перебор не запрёт настоящего администратора. Cookie
-сессии HttpOnly, SameSite=Strict (Secure и __Host- при HTTPS); изменения — с токеном CSRF и проверкой Origin.
-Журнал входов и действий — в journald, управляющие символы экранируются.
+Hardening: answers only inside the secret path (404 elsewhere) and only for allowed Host names; TLS handshake in
+the worker thread with a timeout; read timeout; connection limits overall and per address; request body up to
+PRE_AUTH_BODY before login and AUTH_BODY after (restore archives stream to the helper). Failed logins are limited
+per address, per subnet and overall, counted before the password check; a browser that logged in before
+(device cookie) bypasses the shared limits so brute force cannot lock the admin out. Session cookie HttpOnly,
+SameSite=Strict (Secure and __Host- with HTTPS); changes need a CSRF token and a matching Origin. Logins and
+actions are logged to journald with control characters escaped.
 """
 
 import hashlib
@@ -36,11 +36,10 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, helper
+from . import __version__, helper, limits
 from .helper import MONTH, NAME
 from .proto import PROTOS
 from .util import atomic_write, read_kv
-from . import limits
 
 USER = re.compile(limits.USER_PATTERN)
 SECRET_PATH = re.compile(r"[A-Za-z0-9_-]{16,64}")
@@ -54,22 +53,30 @@ SESSION_IDLE = {"local": 12 * 3600, "public": 3600}
 SESSION_MAX = {"local": 7 * 86400, "public": 86400}
 MAX_SESSIONS = 20
 FAIL_WINDOW = 600
-FAIL_IP, FAIL_NET, FAIL_GLOBAL = 5, 20, 60          # неудач за окно: с адреса, с подсети (/24, /64), всего
+FAIL_IP, FAIL_NET, FAIL_GLOBAL = 5, 20, 60          # failures per window: per address, per /24 or /64, overall
 DEVICE_TTL = 180 * 86400
-SNAPSHOT_TTL, STATS_TTL, SERVICES_TTL = 2, 10, 5      # статистика текущего месяца — живая: кэш короткий
-TRIAL_POLL, TRIAL_GRACE, TRIAL_RETRY = 30, 5, 60     # запасной откат пробы: опрос, запас после срока, повтор
-# ограничения форм для интерфейса: те же, что проверяет сервер
+SNAPSHOT_TTL, STATS_TTL, SERVICES_TTL = 2, 10, 5      # cache seconds (stats are live for the current month)
+TRIAL_POLL, TRIAL_GRACE, TRIAL_RETRY = 30, 5, 60     # fallback trial rollback: poll, grace after expiry, retry
+HASH_WAIT_DEVICE, HASH_WAIT = 5, 0.05                # seconds to wait for the password hasher
+INFLIGHT_WAIT = 65                                   # seconds to wait for a shared helper call
+QR_TIMEOUT, QR_MARGIN = 10, "2"
+USER_FIELD, PASSWORD_FIELD = 64, 256                 # login fields are cut to this length
+LOG_VALUE = 200                                      # chars of a logged value
+LOG_TARGETS = 5                                      # names logged for a bulk route change
+SALT_BYTES, TOKEN_BYTES, GEN_BYTES, DEVICE_KEY_BYTES = 16, 32, 8, 32
+# form limits for the UI: the same ones the server checks
 UI_LIMITS = {"user_min": limits.USER_MIN, "user_max": limits.USER_MAX, "password_min": limits.PASSWORD_MIN,
              "password_max": limits.PASSWORD_MAX, "port_min": limits.PANEL_PORT_MIN, "port_max": limits.PORT_MAX,
-             "allow_max": limits.ALLOW_MAX, "trial_seconds": limits.TRIAL_SECONDS}
-SERVICES = ("awg", "wg")
+             "allow_max": limits.ALLOW_MAX, "trial_seconds": limits.TRIAL_SECONDS,
+             "online_seconds": limits.ONLINE_SECONDS}
+SERVICES = tuple(PROTOS)
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
          ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2"}
 CSP = ("default-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; "
        "object-src 'none'; frame-ancestors 'none'; form-action 'self'")
 
 
-# ---------- пути и учётные данные ----------
+# ---------- paths and credentials ----------
 def panel_dir(ctx) -> str:
     return os.path.join(ctx.proto.root, "panel")
 
@@ -91,9 +98,9 @@ def _pbkdf2(password: str, salt: bytes, iterations=ITERATIONS) -> str:
 
 
 def make_auth(user: str, password: str) -> dict:
-    salt = secrets.token_bytes(16)
+    salt = secrets.token_bytes(SALT_BYTES)
     return {"user": user, "hash": f"pbkdf2_sha256${ITERATIONS}${salt.hex()}${_pbkdf2(password, salt)}",
-            "gen": secrets.token_hex(8), "changed": int(time.time())}
+            "gen": secrets.token_hex(GEN_BYTES), "changed": int(time.time())}
 
 
 def read_auth(ctx):
@@ -111,21 +118,20 @@ def write_auth(ctx, auth: dict):
 
 
 def verify(auth, user: str, password: str) -> bool:
-    """Логин и пароль. Хеш считается всегда (и при чужом логине): по времени ответа логин не угадать."""
+    """Check user and password; the hash is always computed so timing does not reveal the user name."""
     try:
         _, it, salt, want = auth["hash"].split("$")
         got = _pbkdf2(password, bytes.fromhex(salt), int(it))
     except (KeyError, ValueError, TypeError):
-        _pbkdf2(password, b"\0" * 16)
+        _pbkdf2(password, b"\0" * SALT_BYTES)
         return False
     ok_user = hmac.compare_digest(user.encode(), str(auth.get("user", "")).encode())
     return hmac.compare_digest(got, want) and ok_user
 
 
 def _esc(v) -> str:
-    """Для журнала: без управляющих символов и пробелов внутри значения."""
-    s = str(v)
-    return "".join(c if c.isprintable() and c != " " else "\\x%02x" % ord(c) for c in s)[:200]
+    """For the log: no control characters or spaces inside a value."""
+    return "".join(c if c.isprintable() and c != " " else f"\\x{ord(c):02x}" for c in str(v))[:LOG_VALUE]
 
 
 def audit(event, **kw):
@@ -138,12 +144,10 @@ def _net(ip) -> str:
         a = ipaddress.ip_address(ip)
     except ValueError:
         return ip
-    if a.version == 4:
-        return str(ipaddress.ip_network(f"{ip}/24", strict=False))
-    return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ipaddress.ip_network(f"{ip}/{24 if a.version == 4 else 64}", strict=False))
 
 
-# ---------- состояние панели ----------
+# ---------- panel state ----------
 class Panel:
     def __init__(self, ctx, conf):
         self.ctx, self.package = ctx, ctx.proto.package
@@ -152,12 +156,12 @@ class Panel:
         self.prefix = "/" + conf["path"] + "/" if SECRET_PATH.fullmatch(conf.get("path", "")) else "/"
         port = conf.get("port", "")
         self.hosts = {h.strip().lower().strip("[]") for h in conf.get("hosts", "").split(",") if h.strip()}
-        if self.mode == "local" or self.hosts:      # пустой список в public — любое имя, сужать нельзя
-            self.hosts |= set(limits.LOOPBACK_HOSTS)    # вход через SSH-туннель — в любом режиме
+        if self.mode == "local" or self.hosts:      # an empty list in public means any name: keep it open
+            self.hosts |= set(limits.LOOPBACK_HOSTS)    # SSH tunnel access in any mode
         self.port = port
         self.cookie = "__Host-sid" if self.secure else "sid"
         self.static = os.path.realpath(os.path.join(ctx.proto.root, "web"))
-        self.sessions, self.attempts = {}, []     # попытки входа: (время, адрес, подсеть, успех|None)
+        self.sessions, self.attempts = {}, []     # login attempts: [time, address, subnet, ok|None]
         self.lock = threading.Lock()
         self.setup_lock = threading.Lock()
         self.hashing = threading.BoundedSemaphore(1)
@@ -168,7 +172,7 @@ class Panel:
         self.refresh_conf()
         self.device_key = self._device_key()
 
-    # ----- web.conf: список IP и пробная смена меняются без перезапуска панели -----
+    # ----- web.conf: allow list and trial changes apply without a restart -----
     def refresh_conf(self):
         try:
             m = os.stat(conf_path(self.ctx)).st_mtime_ns
@@ -187,7 +191,7 @@ class Panel:
             self.conf, self.conf_mtime, self.allow = c, m, nets
 
     def allowed(self, ip) -> bool:
-        """Адрес из списка allow (пусто — любой); 127.0.0.1 и ::1 — всегда: вход через SSH-туннель."""
+        """Address in the allow list (empty = any); loopback always (SSH tunnel)."""
         self.refresh_conf()
         try:
             a = ipaddress.ip_address(ip.split("%")[0])
@@ -206,7 +210,7 @@ class Panel:
                 "allow": [str(n) for n in self.allow], "client_ip": ip,
                 "trial_until": until if until and until > time.time() else None, "now": int(time.time())}
 
-    # ----- учётные данные: перечитываются при каждом изменении файла (смена из терминала) -----
+    # ----- credentials: re-read whenever the file changes (e.g. from the terminal) -----
     def current_auth(self):
         try:
             m = os.stat(auth_path(self.ctx)).st_mtime_ns
@@ -222,11 +226,11 @@ class Panel:
         try:
             with open(f, "rb") as fh:
                 k = fh.read()
-            if len(k) >= 32:
+            if len(k) >= DEVICE_KEY_BYTES:
                 return k
         except OSError:
             pass
-        k = secrets.token_bytes(32)
+        k = secrets.token_bytes(DEVICE_KEY_BYTES)
         try:
             with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
                 fh.write(k)
@@ -246,7 +250,7 @@ class Panel:
         except ValueError:
             return False
 
-    # ----- помощник -----
+    # ----- helper -----
     def call(self, op, args=None, lang="en", svc=None):
         if not self.slots.acquire(blocking=False):
             return HTTPStatus.SERVICE_UNAVAILABLE, {"error": "busy", "message": "too many concurrent requests"}, None
@@ -256,7 +260,7 @@ class Panel:
             self.slots.release()
 
     def cached(self, key, ttl, fn):
-        """Результат fn не старше ttl; одновременные запросы ждут один общий запуск."""
+        """fn() result no older than ttl; concurrent callers share one run."""
         while True:
             with self.cache_lock:
                 hit = self.cache.get(key)
@@ -266,7 +270,7 @@ class Panel:
                 if ev is None:
                     ev = self.inflight[key] = threading.Event()
                     break
-            ev.wait(65)
+            ev.wait(INFLIGHT_WAIT)
         try:
             code, data, _ = fn()
             if code == HTTPStatus.OK:
@@ -280,11 +284,14 @@ class Panel:
 
     def invalidate(self, key=None):
         with self.cache_lock:
-            self.cache.pop(key, None) if key else self.cache.clear()
+            if key:
+                self.cache.pop(key, None)
+            else:
+                self.cache.clear()
 
-    # ----- сессии -----
+    # ----- sessions -----
     def new_session(self, gen) -> tuple:
-        sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        sid, csrf = secrets.token_urlsafe(TOKEN_BYTES), secrets.token_urlsafe(TOKEN_BYTES)
         now = time.time()
         with self.lock:
             if len(self.sessions) >= MAX_SESSIONS:
@@ -311,26 +318,25 @@ class Panel:
                 if sid != keep:
                     del self.sessions[sid]
 
-    # ----- ограничение входов -----
+    # ----- login throttling -----
     def reserve_attempt(self, ip, device_ok):
-        """Учесть попытку до проверки пароля (параллельные запросы не обойдут лимит). None — нельзя."""
+        """Count an attempt before the password check (parallel requests cannot bypass it); None = refused."""
         net = _net(ip)
         with self.lock:
             now = time.time()
             self.attempts = [a for a in self.attempts if now - a[0] < FAIL_WINDOW]
-            fails = [a for a in self.attempts if a[3] is not True]      # неудачи и идущие проверки
-            if not device_ok:
-                if (sum(1 for a in fails if a[1] == ip) >= FAIL_IP or sum(1 for a in fails if a[2] == net) >= FAIL_NET
-                        or len(fails) >= FAIL_GLOBAL):
-                    return None
+            fails = [a for a in self.attempts if a[3] is not True]      # failures and checks in progress
+            if not device_ok and (sum(a[1] == ip for a in fails) >= FAIL_IP
+                                  or sum(a[2] == net for a in fails) >= FAIL_NET or len(fails) >= FAIL_GLOBAL):
+                return None
             rec = [now, ip, net, None]
             self.attempts.append(rec)
             return rec
 
     def finish_attempt(self, rec, ok):
         with self.lock:
-            rec[3] = True if ok else False
-            if ok:          # удачный вход снимает неудачи этого адреса
+            rec[3] = bool(ok)
+            if ok:          # a successful login clears this address's failures
                 self.attempts = [a for a in self.attempts if not (a[1] == rec[1] and a[3] is False)]
 
 
@@ -342,20 +348,17 @@ class Server(ThreadingHTTPServer):
     def __init__(self, addr, handler_cls, panel, tls_ctx=None):
         self.panel, self.tls_ctx = panel, tls_ctx
         self.conns, self.per_ip, self.conn_lock = 0, {}, threading.Lock()
-        family = socket.AF_INET6 if ":" in addr[0] else socket.AF_INET
-        self.address_family = family
+        self.address_family = socket.AF_INET6 if ":" in addr[0] else socket.AF_INET
         super().__init__(addr, handler_cls)
 
     def process_request(self, request, client_address):
         ip = client_address[0]
-        if not self.panel.allowed(ip):          # не из списка — сброс до TLS: снаружи панели не видно
+        if not self.panel.allowed(ip):          # not allowed: drop before TLS so the panel stays invisible
             self.shutdown_request(request)
             return
         with self.conn_lock:
-            if self.conns >= MAX_CONN or self.per_ip.get(ip, 0) >= MAX_CONN_IP:
-                over = True
-            else:
-                over = False
+            over = self.conns >= MAX_CONN or self.per_ip.get(ip, 0) >= MAX_CONN_IP
+            if not over:
                 self.conns += 1
                 self.per_ip[ip] = self.per_ip.get(ip, 0) + 1
         if over:
@@ -365,7 +368,7 @@ class Server(ThreadingHTTPServer):
 
     def process_request_thread(self, request, client_address):
         try:
-            if self.tls_ctx is not None:        # рукопожатие здесь, а не в accept: молчащий клиент не держит всех
+            if self.tls_ctx is not None:        # handshake here, not in accept: a silent client blocks no one
                 request.settimeout(TLS_TIMEOUT)
                 try:
                     request = self.tls_ctx.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
@@ -390,15 +393,15 @@ def handler(panel):
         timeout = READ_TIMEOUT
         server_version = sys_version = ""
 
-        def log_message(self, fmt, *a):         # адрес, запрос, код — без тел и cookie, экранировано
-            sys.stderr.write("http ip=%s %s\n" % (self.client_address[0], _esc(fmt % a).replace("\\x20", " ")))
+        def log_message(self, fmt, *a):         # address, request, code; no bodies or cookies; escaped
+            sys.stderr.write(f"http ip={self.client_address[0]} {_esc(fmt % a).replace(chr(92) + 'x20', ' ')}\n")
 
-        def send_response(self, code, message=None):     # без заголовка Server
+        def send_response(self, code, message=None):     # no Server header
             self.log_request(code)
             self.send_response_only(code, message)
             self.send_header("Date", self.date_time_string())
 
-        # ----- ответы -----
+        # ----- responses -----
         def _headers(self, code, ctype, length, extra=()):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
@@ -425,13 +428,13 @@ def handler(panel):
         def fail(self, code, key, message=""):
             self.send_json(code, {"error": key, "message": message})
 
-        def not_found(self):                    # снаружи секретного пути: голый 404, без признаков панели
+        def not_found(self):                    # outside the secret path: a bare 404 with no panel traits
             self.send_response(HTTPStatus.NOT_FOUND)
             self.send_header("Content-Length", "0")
             self.send_header("Connection", "close")
             self.end_headers()
 
-        # ----- запрос -----
+        # ----- request -----
         def cookies(self):
             return SimpleCookie(self.headers.get("Cookie", ""))
 
@@ -554,8 +557,8 @@ def handler(panel):
             self.send_json(code, data)
 
         def svc(self):
-            """Сервис запроса: заголовок X-Service от страницы, для ссылок на файлы (QR, конфиг) — ?svc= в адресе;
-            awg или wg, помощник проверит, что он есть."""
+            """Request service: the X-Service header, or ?svc= for file links (QR, config) the browser opens
+            directly; the helper checks that it is installed."""
             v = self.headers.get("X-Service", "") or (self.query("svc") if self.command == "GET" else "")
             return v if v in SERVICES else None
 
@@ -564,8 +567,8 @@ def handler(panel):
 
         def act(self, s, op, args=None, target="", invalidate=True, svc=True):
             code, data, _ = panel.call(op, args, self.lang(), svc=self.svc() if svc else None)
-            audit("action", op=op, svc=self.svc() if svc else "-", target=target or "-", ip=self.client_address[0], sid=s["tag"],
-                  result="ok" if code == 200 else data.get("error", code))
+            audit("action", op=op, svc=self.svc() if svc else "-", target=target or "-", ip=self.client_address[0],
+                  sid=s["tag"], result="ok" if code == 200 else data.get("error", code))
             self.reply(code, data, invalidate)
             return code, data
 
@@ -583,14 +586,15 @@ def handler(panel):
             ip = self.client_address[0]
             if p == "session" and method == "GET":
                 s = panel.session(self.cookie(panel.cookie))
-                # имя пакета — для эмблемы на странице входа; её видит только знающий скрытый адрес
+                # the package name is for the login page logo, seen only by those who know the secret path
                 info = {"authenticated": bool(s), "package": ctx.proto.package}
                 if not s and not panel.current_auth():
-                    info.update(setup=True, limits=UI_LIMITS)   # первый вход: логин и пароль задаёт пользователь
+                    info.update(setup=True, limits=UI_LIMITS)   # first visit: the user sets login and password
                 if s:
                     auth = panel.current_auth() or {}
                     code, data = panel.cached("services", SERVICES_TTL, lambda: panel.call("services"))
-                    info.update(csrf=s["csrf"], client_ip=ip, limits=UI_LIMITS, user=auth.get("user"), mode=panel.mode, version=__version__,
+                    info.update(csrf=s["csrf"], client_ip=ip, limits=UI_LIMITS, user=auth.get("user"),
+                                mode=panel.mode, version=__version__,
                                 services=data.get("services", []) if code == HTTPStatus.OK else [])
                 self.send_json(HTTPStatus.OK, info)
                 return
@@ -605,14 +609,14 @@ def handler(panel):
                     audit("auth", result="throttled", ip=ip)
                     self.fail(HTTPStatus.TOO_MANY_REQUESTS, "too_many_attempts")
                     return
-                # одно хеширование за раз; без cookie устройства — не ждать в очереди
-                if not panel.hashing.acquire(timeout=5 if device_ok else 0.05):
+                # one hash at a time; without the device cookie do not queue
+                if not panel.hashing.acquire(timeout=HASH_WAIT_DEVICE if device_ok else HASH_WAIT):
                     panel.finish_attempt(rec, False)
                     self.fail(HTTPStatus.TOO_MANY_REQUESTS, "too_many_attempts")
                     return
                 try:
                     auth = panel.current_auth()
-                    user, pw = str(d.get("user", ""))[:64], str(d.get("password", ""))[:256]
+                    user, pw = str(d.get("user", ""))[:USER_FIELD], str(d.get("password", ""))[:PASSWORD_FIELD]
                     ok = bool(auth) and verify(auth, user, pw)
                 finally:
                     panel.hashing.release()
@@ -627,7 +631,7 @@ def handler(panel):
                                 self.cookie_header("dev", panel.device_cookie(), DEVICE_TTL)])
                 return
             if method != "GET":
-                self.length(MAX_UPLOAD if p == "jobs" else AUTH_BODY)    # размер — до проверки сессии
+                self.length(MAX_UPLOAD if p == "jobs" else AUTH_BODY)    # size check before the session check
             s = self.authed(write=method != "GET")
             if not s:
                 return
@@ -656,9 +660,9 @@ def handler(panel):
                 return
             self.commands(s, method, p)
 
-        # ----- сервисы: список, установка из релиза, первичная настройка -----
+        # ----- services: list, install from a release, initial setup -----
         def services(self, s, method, p):
-            m = re.fullmatch(r"services/(awg|wg)/(suggest|install|setup|remove)", p)
+            m = re.fullmatch(rf"services/({'|'.join(SERVICES)})/(suggest|install|setup|remove)", p)
             if method == "GET" and p == "services":
                 panel.invalidate("services")
                 code, data = panel.cached("services", SERVICES_TTL, lambda: panel.call("services"))
@@ -671,7 +675,6 @@ def handler(panel):
             elif m and method == "POST" and m.group(2) == "remove":
                 self.jbody()
                 self.act(s, "service.remove", {"service": m.group(1)}, m.group(1), svc=False)
-                panel.invalidate()
             elif m and method == "POST" and m.group(2) == "setup":
                 d = self.jbody()
                 self.act(s, "service.setup", {"service": m.group(1), **{k: d.get(k) for k in
@@ -679,7 +682,7 @@ def handler(panel):
             else:
                 self.fail(HTTPStatus.NOT_FOUND, "not_found")
 
-        # ----- доступ к панели: режим и порт (пробно, с откатом), список IP -----
+        # ----- panel access: mode and port (trial with rollback), allow list -----
         def access(self, s, method, p):
             ip = self.client_address[0]
             if method == "GET" and p == "access":
@@ -699,25 +702,25 @@ def handler(panel):
                     try:
                         nets.append(ipaddress.ip_network(x.strip(), strict=False))
                     except ValueError:
-                        self.fail(HTTPStatus.BAD_REQUEST, "web_bad_allow", x[:60])
+                        self.fail(HTTPStatus.BAD_REQUEST, "web_bad_allow", x[:LOG_VALUE])
                         return
                 me = ipaddress.ip_address(ip.split("%")[0])
                 me = getattr(me, "ipv4_mapped", None) or me
                 if nets and not me.is_loopback and not any(me in n for n in nets if n.version == me.version):
-                    self.fail(HTTPStatus.BAD_REQUEST, "allow_locks_you_out", ip)   # себя не отрезать
+                    self.fail(HTTPStatus.BAD_REQUEST, "allow_locks_you_out", ip)   # never lock yourself out
                     return
                 self.act(s, "web.allow", {"allow": [str(n) for n in nets]}, ",".join(map(str, nets)) or "-",
                          invalidate=False, svc=False)
             elif p == "access/mode":
-                self.act(s, "web.set", {"mode": d.get("mode"), "port": d.get("port")}, f"{d.get('mode')}:{d.get('port')}",
-                         invalidate=False, svc=False)
+                self.act(s, "web.set", {"mode": d.get("mode"), "port": d.get("port")},
+                         f"{d.get('mode')}:{d.get('port')}", invalidate=False, svc=False)
             elif p == "access/confirm":
                 self.act(s, "web.confirm", {}, "-", invalidate=False, svc=False)
             else:
                 self.not_found()
 
         def first_setup(self, ip):
-            """Первый вход: логин и пароль задаёт тот, кто открыл секретный адрес. Только пока их нет."""
+            """First visit: whoever opened the secret path sets login and password, only while none exist."""
             d = self.jbody(PRE_AUTH_BODY)
             user, pw = str(d.get("user", "")).strip(), str(d.get("password", ""))
             if not USER.fullmatch(user):
@@ -728,7 +731,7 @@ def handler(panel):
                 return
             with panel.hashing:
                 auth = make_auth(user, pw)
-            with panel.setup_lock:              # два одновременных запроса: создаст только первый
+            with panel.setup_lock:              # of two concurrent requests only the first one wins
                 if panel.current_auth():
                     audit("setup", result="exists", ip=ip)
                     self.fail(HTTPStatus.CONFLICT, "already_set")
@@ -742,9 +745,9 @@ def handler(panel):
                             self.cookie_header("dev", panel.device_cookie(), DEVICE_TTL)])
 
         def credentials(self, s):
-            """Смена логина и пароля: нужен текущий пароль; остальные сессии завершаются."""
+            """Change login and password: needs the current password; other sessions end."""
             d = self.jbody()
-            old, user, new = str(d.get("old", ""))[:256], str(d.get("user", "")), str(d.get("new", ""))
+            old, user, new = str(d.get("old", ""))[:PASSWORD_FIELD], str(d.get("user", "")), str(d.get("new", ""))
             auth = panel.current_auth()
             rec = panel.reserve_attempt(self.client_address[0], True)
             with panel.hashing:
@@ -760,7 +763,7 @@ def handler(panel):
             if new and not limits.PASSWORD_MIN <= len(new) <= limits.PASSWORD_MAX:
                 self.fail(HTTPStatus.BAD_REQUEST, "weak_password")
                 return
-            fresh = make_auth(user, new) if new else {**auth, "user": user, "gen": secrets.token_hex(8),
+            fresh = make_auth(user, new) if new else {**auth, "user": user, "gen": secrets.token_hex(GEN_BYTES),
                                                        "changed": int(time.time())}
             write_auth(ctx, fresh)
             panel.current_auth()
@@ -778,8 +781,8 @@ def handler(panel):
                 self.fail(HTTPStatus.BAD_REQUEST, "bad_name")
                 return
             lang = self.lang()
-            reads = {"status": "status", "clients": "list", "outbounds": "outbound.list", "cascade": "cascade.show",
-                     "balancer": "balancer.show", "config": "config.list"}
+            reads = {"status": "status", "clients": "list", "outbounds": "outbound.list",
+                     "cascade": "cascade.show", "balancer": "balancer.show", "config": "config.list"}
             svc = self.svc()
             if not svc:
                 self.fail(HTTPStatus.BAD_REQUEST, "no_service")
@@ -798,16 +801,16 @@ def handler(panel):
                 self.act(s, "collect")
             elif method == "POST" and p == "clients":
                 d = self.jbody()
-                self.act(s, "client.add", {k: d.get(k) for k in ("name", "ip", "dns", "keepalive", "route", "outbound",
-                                                               "fallback")}, str(d.get("name", "")))
+                fields = ("name", "ip", "dns", "keepalive", "route", "outbound", "fallback")
+                self.act(s, "client.add", {k: d.get(k) for k in fields}, str(d.get("name", "")))
             elif method == "POST" and p == "routes":
                 d = self.jbody()
                 names = d.get("names") if isinstance(d.get("names"), list) else []
                 self.act(s, "route.set", {k: d.get(k) for k in ("names", "mode", "outbound", "fallback")},
-                         ",".join(str(n) for n in names[:5]))
+                         ",".join(str(n) for n in names[:LOG_TARGETS]))
             elif m and method == "GET" and m.group(2) is None:
                 code, data, _ = self.call("client.show", {"name": m.group(1)}, lang)
-                data.pop("config", None)        # конфиг с ключом — только по явному запросу
+                data.pop("config", None)        # the config holds the key: only on explicit request
                 self.reply(code, data)
             elif m and method == "DELETE" and m.group(2) is None:
                 self.act(s, "client.remove", {"name": m.group(1)}, m.group(1))
@@ -868,8 +871,9 @@ def handler(panel):
             elif not shutil.which("qrencode"):
                 self.fail(HTTPStatus.NOT_FOUND, "no_qrencode", "qrencode is not installed")
             else:
-                svg = subprocess.run(["qrencode", "-t", "SVG", "-m", "2", "-o", "-"], input=data["config"].encode(),
-                                     capture_output=True, timeout=10).stdout
+                svg = subprocess.run(["qrencode", "-t", "SVG", "-m", QR_MARGIN, "-o", "-"],
+                                     input=data["config"].encode(), capture_output=True, timeout=QR_TIMEOUT,
+                                     check=False).stdout
                 self.send_bytes(HTTPStatus.OK, svg, "image/svg+xml")
 
         def backup(self, s):
@@ -885,7 +889,7 @@ def handler(panel):
 
         def job_start(self, s):
             op, ip = self.query("op"), self.client_address[0]
-            if op == "restore":                 # архив — потоком к помощнику, без копии у панели
+            if op == "restore":                 # the archive streams to the helper, never stored by the panel
                 n = self.length(MAX_UPLOAD)
                 if not n:
                     self.fail(HTTPStatus.BAD_REQUEST, "bad_value")
@@ -904,7 +908,7 @@ def handler(panel):
 
 
 def trial_watch(panel):
-    """Запасной откат пробной смены: таймер systemd живёт в /run и пропадает при перезагрузке во время пробы."""
+    """Fallback trial rollback: the systemd timer lives in /run and is lost on a reboot during the trial."""
     while True:
         panel.refresh_conf()
         until = panel.conf.get("trial_until", "")
@@ -915,7 +919,7 @@ def trial_watch(panel):
         if wait > 0:
             time.sleep(min(wait, TRIAL_POLL))
             continue
-        panel.call("web.rollback")              # не подтвердили: прежние настройки, панель перезапустится
+        panel.call("web.rollback")              # not confirmed: restore settings, the panel restarts
         time.sleep(TRIAL_RETRY)
 
 

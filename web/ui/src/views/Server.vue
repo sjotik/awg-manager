@@ -1,5 +1,5 @@
 <script setup>
-// Сервер: состояние и службы, движок, настройки (формы с «Сохранить»), резервные копии, доступ к панели, диагностика
+// Server: state and units, engine, settings (forms with Save), backups, panel access, diagnostics
 import Help from '../components/Help.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { t, ago } from '../i18n.js'
@@ -14,27 +14,27 @@ import UpdateCard from '../components/UpdateCard.vue'
 import Services from '../components/Services.vue'
 import { limits, userOk, passwordOk } from '../limits.js'
 
-// пока не настроен ни один сервис — только то, что относится к самой панели: сервисы (и обновления) и доступ
+// with no configured service only panel matters: services (and updates) and access
 const none = computed(() => configured().length === 0 || (status.value && !status.value.configured))
 const sections = computed(() => none.value ? ['services', 'access']
   : ['state', ...(session.engine ? ['engine'] : []), 'settings', 'backups', 'services', 'access', 'diagnostics'])
 const sec = computed(() => (sections.value.includes(route.parts[1]) ? route.parts[1] : sections.value[0]))
 const s = computed(() => status.value || {})
 
-// ----- службы -----
+// ----- units -----
 async function svc(op) {
   if (op === 'restart' && !(await ask(t('restartQ'), { danger: true, warn: viaVpn.value ? t('viaVpnWarn') : '' }))) return
   if (op === 'stop' && !(await ask(t('stopQ'), { danger: true, word: viaVpn.value ? 'stop' : '', warn: viaVpn.value ? t('viaVpnWarn') : '' }))) return
   await job(op)
 }
 
-// ----- движок -----
+// ----- engine -----
 async function engine(target) {
   if (!(await ask(t('engineQ', target), { danger: true, warn: viaVpn.value ? t('viaVpnWarn') : '' }))) return
   await job('engine', { params: { target } })
 }
 
-// ----- настройки -----
+// ----- settings -----
 const KEYS = computed(() => ['endpoint', 'default_dns', 'keepalive', 'collect_interval', 'history_days', 'lang', 'qr'])
 const cfg = ref(null)
 const edit = reactive({})
@@ -63,7 +63,7 @@ async function saveAll() {
 }
 useDirtyGuard({ dirty: () => dirtyKeys().length > 0, save: saveAll, reset: () => cfg.value && Object.assign(edit, cfg.value) })
 
-// ----- резервные копии -----
+// ----- backups -----
 async function restore(e) {
   const f = e.target.files[0]
   e.target.value = ''
@@ -72,7 +72,7 @@ async function restore(e) {
   await job('restore', { body: f })
 }
 
-// ----- логин и пароль -----
+// ----- login and password -----
 const pw = reactive({ old: '', user: session.user || '', n1: '', n2: '' })
 const pwErr = computed(() => (pw.user && !userOk(pw.user) ? t('badUser', limits.user_min, limits.user_max)
   : pw.n1 && !passwordOk(pw.n1) ? t('weakN', limits.password_min, limits.password_max) : pw.n2 !== pw.n1 ? t('mismatch') : ''))

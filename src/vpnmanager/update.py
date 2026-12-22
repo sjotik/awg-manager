@@ -1,13 +1,13 @@
-"""Команда update: новая версия из релизов проекта — только по команде (кнопка в панели или терминал),
-без фоновых проверок и без автообновления.
+"""update command: new versions from project releases, only on request (panel button or terminal);
+no background checks, no auto-update.
 
-  update            итог последней проверки и установки (без сети)
-  update check      спросить GitHub о последнем релизе
-  update install    скачать, проверить подпись и суммы, поставить
+  update            result of the last check and install (offline)
+  update check      ask GitHub for the latest release
+  update install    download, verify signature and sums, install
 
-Обновляется всё установленное из проекта разом (awg-manager, wg-manager, awg-manager-panel) — одной версией:
-панель ставит второй сервис той же версии, что сама. Скачивание и проверки — release.py.
-Состояние и загрузки — в update/ пакета (root 0700). VPN при обновлении не перезапускается.
+Everything installed from the project (awg-manager, wg-manager, awg-manager-panel) is updated together to one
+version. Download and checks live in release.py; state and downloads in the package's update/ (root, 0700).
+The VPN is not restarted by an update.
 """
 
 import json
@@ -15,7 +15,7 @@ import os
 
 from . import __version__, release, system, ui
 from .i18n import t
-from .util import Fail, atomic_write
+from .util import EXIT_USAGE, Fail, atomic_write
 
 
 def update_dir(ctx) -> str:
@@ -31,7 +31,7 @@ def unit(ctx) -> str:
 
 
 def packages(ctx) -> list:
-    """Что обновлять: всё установленное из проекта (сервисы и панель) — одной версией, кто бы ни запустил."""
+    """What to update: every installed project package, to one version, whoever starts it."""
     return [p for p in release.PACKAGES if release.installed_version(p)] or [ctx.proto.package]
 
 
@@ -51,16 +51,16 @@ def write_state(ctx, d):
 
 
 def view(ctx, st=None) -> dict:
-    st = st if st is not None else read_state(ctx)
+    st = read_state(ctx) if st is None else st
     cur = release.parse_version(__version__)
     latest = st.get("latest")
     lv = release.parse_version(latest)
     installed = {p: release.installed_version(p) for p in packages(ctx)}
     behind = [p for p, v in installed.items() if lv and v and release.parse_version(v) < lv]
     newer = bool(lv and cur and (lv > cur or behind))
-    return {"current": __version__, "latest": latest, "newer": newer, "url": st.get("url"), "checked": st.get("checked"),
-            "signed": st.get("signed"), "packages": installed, "install": st.get("install"),
-            "installing": system.unit_active(unit(ctx))}
+    return {"current": __version__, "latest": latest, "newer": newer, "url": st.get("url"),
+            "checked": st.get("checked"), "signed": st.get("signed"), "packages": installed,
+            "install": st.get("install"), "installing": system.unit_active(unit(ctx))}
 
 
 def _remember(ctx, rel):
@@ -92,23 +92,43 @@ def show(ctx, st=None):
         ui.say("update_last_failed", inst.get("version", "?"), inst.get("log", ""))
 
 
-def run_install(ctx, pkgs, version=None, kind="update"):
-    """Скачать и проверить пакеты релиза (последнего или version), проверить место, запустить установку."""
+def _busy(ctx):
     if system.unit_active(unit(ctx)):
-        raise Fail("update_busy", unit(ctx), code=2)
-    rel = release.fetch(ctx.root, version)
-    st = _remember(ctx, rel) if version is None else read_state(ctx)
-    debs = release.download(ctx.root, rel, pkgs, update_dir(ctx))
-    release.check_space(debs)
-    st["install"] = {"kind": kind, "version": rel["version"], "packages": pkgs, "result": "running",
-                     "started": release.now(), "log": os.path.join(update_dir(ctx), "install.log")}
+        raise Fail("update_busy", unit(ctx), code=EXIT_USAGE)
+
+
+def _launch(ctx, st, record, start):
+    """Record a running job in the state, start its unit, mark it failed if the unit did not start."""
+    st["install"] = {**record, "result": "running", "started": release.now()}
     write_state(ctx, st)
     try:
-        release.start_install(ctx.root, ctx.proto.package, unit(ctx), debs)
+        start()
     except Fail:
         st["install"]["result"] = "failed"
         write_state(ctx, st)
         raise
+
+
+def _finish(ctx, ok, log):
+    """Install/remove unit: record the result. → the job record."""
+    st = read_state(ctx)
+    inst = st.get("install") or {}
+    inst.update(result="ok" if ok else "failed", finished=release.now(), log=log)
+    st["install"] = inst
+    write_state(ctx, st)
+    return inst
+
+
+def run_install(ctx, pkgs, version=None, kind="update"):
+    """Download and verify release packages (latest or version), check space, start the install."""
+    _busy(ctx)
+    rel = release.fetch(ctx.root, version)
+    st = _remember(ctx, rel) if version is None else read_state(ctx)
+    debs = release.download(ctx.root, rel, pkgs, update_dir(ctx))
+    release.check_space(debs)
+    _launch(ctx, st, {"kind": kind, "version": rel["version"], "packages": pkgs,
+                      "log": os.path.join(update_dir(ctx), "install.log")},
+            lambda: release.start_install(ctx.root, ctx.proto.package, unit(ctx), debs))
     return rel
 
 
@@ -117,7 +137,7 @@ def install(ctx):
     lv = release.parse_version(rel["version"])
     behind = [p for p in packages(ctx) if release.parse_version(release.installed_version(p) or "0.0.0") < lv]
     if not behind:
-        raise Fail("update_not_newer", __version__, rel["version"], code=2)
+        raise Fail("update_not_newer", __version__, rel["version"], code=EXIT_USAGE)
     run_install(ctx, behind)
     if ui.json_mode():
         ui.emit_json({"ok": True, "started": True, "version": rel["version"], "packages": behind, "unit": unit(ctx)})
@@ -126,44 +146,28 @@ def install(ctx):
 
 
 def apply(ctx, debs):
-    """Служба <пакет>-update: поставить проверенные пакеты и записать итог."""
+    """<package>-update unit: install the verified packages and record the result."""
     ok, log = release.apply(update_dir(ctx), debs)
-    st = read_state(ctx)
-    inst = st.get("install") or {}
-    inst.update(result="ok" if ok else "failed", finished=release.now(), log=log)
-    st["install"] = inst
-    write_state(ctx, st)
+    inst = _finish(ctx, ok, log)
     print(t("update_done" if ok else "update_last_failed", inst.get("version", "?"), log))
     return 0 if ok else 1
 
 
 def run_remove(ctx, package):
-    """Удалить пакет сервиса (purge: с настройками, клиентами и ключами) отдельной службой."""
-    if system.unit_active(unit(ctx)):
-        raise Fail("update_busy", unit(ctx), code=2)
-    st = read_state(ctx)
-    st["install"] = {"kind": "remove", "packages": [package], "result": "running", "started": release.now(),
-                     "log": os.path.join(update_dir(ctx), "remove.log")}
-    write_state(ctx, st)
-    try:
-        release.start_purge(ctx.root, ctx.proto.package, unit(ctx), package)
-    except Fail:
-        st["install"]["result"] = "failed"
-        write_state(ctx, st)
-        raise
+    """Purge a service package (settings, clients and keys included) in a separate unit."""
+    _busy(ctx)
+    _launch(ctx, read_state(ctx), {"kind": "remove", "packages": [package],
+                                   "log": os.path.join(update_dir(ctx), "remove.log")},
+            lambda: release.start_purge(ctx.root, ctx.proto.package, unit(ctx), package))
 
 
 def purge(ctx, package):
-    """Служба <пакет>-update: apt-get purge сервиса и записать итог. Только пакеты сервисов проекта."""
+    """<package>-update unit: apt-get purge of a project service package and record the result."""
     from .proto import PROTOS
     if package not in {p.package for p in PROTOS.values()} or package == ctx.proto.package:
-        raise Fail("bad_args", "update purge PACKAGE", code=2)
+        raise Fail("bad_args", "update purge PACKAGE", code=EXIT_USAGE)
     ok, log = release.purge(update_dir(ctx), package)
-    st = read_state(ctx)
-    inst = st.get("install") or {}
-    inst.update(result="ok" if ok else "failed", finished=release.now(), log=log)
-    st["install"] = inst
-    write_state(ctx, st)
+    _finish(ctx, ok, log)
     print(t("svc_removed" if ok else "svc_remove_failed", package, log))
     return 0 if ok else 1
 

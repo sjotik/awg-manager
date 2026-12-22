@@ -1,5 +1,5 @@
 <script setup>
-// Крупный QR-код клиента прямо из списка: сканировать телефоном, скопировать или скачать конфиг
+// Large client QR from the list: scan with a phone, copy or download the config
 import { onMounted, ref } from 'vue'
 import { t } from '../i18n.js'
 import { api, fileUrl } from '../api.js'
@@ -11,7 +11,7 @@ const props = defineProps({ name: String })
 const emit = defineEmits(['close'])
 const config = ref(null)
 const qr = ref(null)
-const failed = ref(false)               // картинка не пришла — убрать спиннер
+const failed = ref(false)               // image failed: hide the spinner
 onMounted(async () => {
   try {
     config.value = (await api(`clients/${props.name}/config`)).config

@@ -1,5 +1,5 @@
 <script setup>
-// Каскад: включение, балансер и пробы, outbound'ы (карточки в A, таблица в B), добавление и удаление
+// Cascade: on/off, balancer and probes, outbound cards, add and remove
 import { computed, reactive, ref } from 'vue'
 import { t, bytes, ago, prefs } from '../i18n.js'
 import { api } from '../api.js'
@@ -8,17 +8,16 @@ import { cascade, balancer, outbounds, enriched, routeSupported, refresh, obHeal
 import { ask, attempt, notify, useDirtyGuard, confirmLeave } from '../ui.js'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
-import Topology from '../components/Topology.vue'
 import Flag, { countryName, countryList } from '../components/Flag.vue'
+import { GEO_RECHECK_MS, PROBE_RECHECK_MS } from '../limits.js'
 
-const props = defineProps({ table: Boolean, showMap: Boolean })
 const busy = ref('')
 const on = computed(() => !!cascade.value?.enabled)
 const mode = computed(() => balancer.value?.balancer || cascade.value?.balancer || 'ping')
 const pinned = (name) => enriched.value.filter((c) => c.route.mode === 'outbound' && c.route.outbound === name)
 const stateOf = (o) => obHealth(o, balancer.value?.observer)
 const stateText = (o) => (!o.up ? t('notUp') : t({ alive: 'alive', dead: 'dead', warn: 'probesFail', unknown: 'unknown' }[stateOf(o)]))
-// вид карточки: зелёная — работает, красная — не отвечает или не поднят, жёлтая — данных о живости нет
+// card look: green works, red is unresponsive or down, yellow has no liveness data
 const look = (o) => (stateOf(o) === 'unknown' ? 'warn' : stateOf(o))
 
 async function toggle() {
@@ -50,9 +49,9 @@ async function setMode(m) {
   refresh()
 }
 
-// пробы — форма с «Сохранить»
-// адреса проб: по одному в строку ввода, «+» переносит тегом в список; × у тега удаляет; «Сохранить» — всё сразу
-const probes = reactive({ value: null })        // null — без правок; иначе массив
+// probes: a form with Save
+// probe targets: one per input, "+" moves it to the tag list, × removes a tag, Save applies all at once
+const probes = reactive({ value: null })        // null: no edits, otherwise an array
 const probesInfo = ref(false)
 function showProbes() { probesInfo.value = true; document.querySelector('.probes')?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }
 const probeNew = ref('')
@@ -80,12 +79,12 @@ async function saveProbes() {
   busy.value = 'probes'
   const r = await attempt(() => api('config', { method: 'POST', body: { key: 'probe_targets', value: probes.value.join(',') } }), t('done'))
   busy.value = ''
-  if (r) { probes.value = null; refresh(); setTimeout(refresh, 2500) }   // наблюдатель перепроверяет сразу — результат через 1–2 с
+  if (r) { probes.value = null; refresh(); setTimeout(refresh, PROBE_RECHECK_MS) }   // the watcher re-probes at once, results in 1–2 s
   return !!r
 }
 useDirtyGuard({ dirty: probesDirty, save: saveProbes, reset: () => (probes.value = null) })
 
-// outbound'ы
+// outbounds
 const adding = ref(false)
 const form = reactive({ name: '', conf: '' })
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$/
@@ -115,7 +114,7 @@ async function addOutbound() {
 const addGuard = useDirtyGuard({ dirty: () => adding.value && !!(form.name || form.conf), save: addOutbound, reset: () => Object.assign(form, { name: '', conf: '' }) })
 async function closeAdd() { if (await confirmLeave([addGuard])) adding.value = false }
 
-// страна outbound'а: определяется сама (запрос изнутри туннеля, запасной путь — офлайн-база); можно задать вручную
+// outbound country: detected automatically (request through the tunnel, offline database as fallback) or set by hand
 const geoEdit = ref('')
 const geoVal = ref('')
 const countries = computed(() => countryList(prefs.lang))
@@ -134,10 +133,10 @@ async function saveGeo(o, auto) {
   busy.value = 'geo:' + o.name
   const r = await attempt(() => api(`outbounds/${o.name}/geo`, { method: 'POST', body: { country } }), t('done'))
   busy.value = ''
-  if (r) { geoEdit.value = ''; refresh(); if (auto) setTimeout(refresh, 8000) }
+  if (r) { geoEdit.value = ''; refresh(); if (auto) setTimeout(refresh, GEO_RECHECK_MS) }
 }
 
-// переименование: туннель и служба по номеру (obN) не трогаются, закреплённые клиенты остаются за outbound'ом
+// rename: the numbered tunnel and unit (obN) stay, pinned clients follow the outbound
 const renaming = ref('')
 const renameTo = ref('')
 function openRename(o) { renaming.value = o.name; renameTo.value = o.name }
@@ -160,7 +159,7 @@ async function saveRename(o) {
 
 async function removeOb(o) {
   const p = pinned(o.name)
-  if (p.length) {          // CLI откажет; сразу говорим, кто держит outbound, и даём ссылку
+  if (p.length) {          // the CLI would refuse; say who holds the outbound and link to them
     notify(`${o.name}: ${t('pinnedN', p.length)} — ${p.map((c) => c.name).join(', ')}`, true)
     setQuery({})
     location.hash = href('/clients', { route: `ob:${o.name}` })
@@ -224,15 +223,13 @@ const focused = computed(() => route.query.ob || null)
       </div>
     </section>
 
-    <section v-if="showMap" class="card"><Topology /></section>
-
-    <section class="card" :class="{ flush: table }">
-      <div class="row between" :class="{ 'card-head': table }">
+    <section class="card">
+      <div class="row between">
         <h2 class="m0">{{ t('outbounds') }}</h2>
         <button class="btn primary sm" @click="adding = true"><Icon name="plus" :size="16" />{{ t('addOutbound') }}</button>
       </div>
       <div v-if="!outbounds.length" class="empty">{{ t('noOutbounds') }}</div>
-      <div v-else-if="!table" class="ob-grid">
+      <div v-else class="ob-grid">
         <article v-for="o in outbounds" :key="o.name" class="ob-card" :class="['is-' + look(o), { focus: focused === o.name, off: !on }]">
           <div class="row between nowrap">
             <div class="row nowrap grow">
@@ -283,32 +280,6 @@ const focused = computed(() => route.query.ob || null)
           </form>
           <a v-if="pinned(o.name).length" class="small" :href="href('/clients', { route: 'ob:' + o.name })">{{ t('pinnedN', pinned(o.name).length) }} →</a>
         </article>
-      </div>
-      <div v-else class="table-wrap">
-        <table class="t">
-          <thead><tr><th>{{ t('name') }}</th><th>{{ t('state') }}</th><th class="num">{{ t('latency') }}</th><th class="num hide-sm">{{ t('share') }}</th>
-            <th class="hide-sm">Endpoint</th><th class="hide-sm">{{ t('handshake') }}</th><th class="num hide-sm">↓ / ↑</th><th></th></tr></thead>
-          <tbody>
-            <tr v-for="o in outbounds" :key="o.name" :class="{ selected: focused === o.name }">
-              <td><form v-if="renaming === o.name" class="rn-edit" @submit.prevent="saveRename(o)">
-                  <input v-model="renameTo" class="input" maxlength="32" :class="{ invalid: renameErr }" :aria-label="t('newName')" :title="renameErr" autofocus @keydown.esc="renaming = ''" />
-                  <button class="btn sm primary icon" :disabled="!!renameErr || busy === 'rn:' + o.name" :aria-label="t('save')"><Icon name="check" :size="14" /></button>
-                  <button type="button" class="btn sm ghost icon" :aria-label="t('cancel')" @click="renaming = ''"><Icon name="x" :size="14" /></button>
-                </form>
-                <template v-else><b>{{ o.name }}</b> <button class="btn ghost sm icon rn-btn" :aria-label="t('rename')" :data-tip="t('renameOb')" @click.stop="openRename(o)"><Icon name="edit" :size="13" /></button></template>
-                <span class="pill">{{ o.kind.toUpperCase() }}</span>
-                <a v-if="pinned(o.name).length" class="small" :href="href('/clients', { route: 'ob:' + o.name })"> {{ t('pinnedN', pinned(o.name).length) }}</a></td>
-              <td><span class="pill" :class="{ alive: 'ok', dead: 'bad', warn: 'warn' }[stateOf(o)] || ''" :title="stateOf(o) === 'warn' ? t('probesFailHint') : ''">{{ stateText(o) }}</span>
-                <span v-if="on && o.selected && mode === 'ping'" class="pill accent">★</span></td>
-              <td class="num">{{ o.latency_ms != null ? o.latency_ms + ' ms' : '—' }}</td>
-              <td class="num hide-sm">{{ o.share_pct != null ? o.share_pct + '%' : '—' }}</td>
-              <td class="mono hide-sm"><Flag v-if="o.country" :cc="o.country" :size="16" /> {{ o.endpoint }}</td>
-              <td class="hide-sm muted">{{ ago(o.latest_handshake) }}</td>
-              <td class="num hide-sm">{{ bytes(o.rx_bytes) }} / {{ bytes(o.tx_bytes) }}</td>
-              <td class="num"><button class="btn ghost sm icon" :aria-label="t('remove')" @click.stop="removeOb(o)"><Icon name="trash" :size="16" /></button></td>
-            </tr>
-          </tbody>
-        </table>
       </div>
     </section>
 

@@ -1,4 +1,4 @@
-"""Пути, настройки, параметры сервера, реестр клиентов."""
+"""Paths, settings, server parameters, client registry."""
 
 import csv
 import io
@@ -7,13 +7,13 @@ import re
 from datetime import date
 
 from . import FORMAT_VERSION
-from .util import Fail, atomic_write, read_kv, write_kv
 from . import limits
+from .util import EXIT_NOT_CONFIGURED, Fail, atomic_write, read_kv, write_kv
 
-# CSV читается по позициям: новые поля — в конец. route, fallback — маршрут клиента (route.py), пусто — cascade
+# CSV is read by position, so new fields go last. route/fallback: client route (route.py), empty = cascade
 CLIENT_FIELDS = ["name", "privatekey", "publickey", "psk", "ips", "created", "source", "route", "fallback"]
 REMOVED_FIELDS = ["name", "publickey", "ips", "created", "removed"]
-HISTORY_FIELDS = ["name", "publickey", "until"]   # старые ключи клиента после reissue
+HISTORY_FIELDS = ["name", "publickey", "until"]   # old client keys after reissue
 
 DEFAULT_CONFIG = {
     "lang": "en",
@@ -26,12 +26,11 @@ DEFAULT_CONFIG = {
 
 
 class Ctx:
-    """Всё, что нужно командам: протокол и пути."""
+    """What commands need: the protocol and paths."""
 
     def __init__(self, proto):
         self.proto = proto
-        r = proto.root
-        self.root = r
+        r = self.root = proto.root
         self.etc = os.path.join(r, "etc")
         self.clients_dir = os.path.join(r, "clients")
         self.data = os.path.join(r, "data")
@@ -46,10 +45,10 @@ class Ctx:
         self.lock_path = os.path.join(self.etc, ".lock")
         self.prog = proto.package
 
-    # ---------- интерфейс и служба ----------
+    # ---------- interface and unit ----------
     @property
     def iface(self) -> str:
-        """Имя интерфейса: у новой установки wg0/awg0, у подхваченной — прежнее (на него ссылаются её правила)."""
+        """wg0/awg0 for a new install; an imported one keeps its old name (its rules refer to it)."""
         name = read_kv(self.server_path).get("iface", "")
         return name if re.fullmatch(r"[A-Za-z0-9_=+.-]{1,15}", name) else self.proto.iface
 
@@ -61,14 +60,14 @@ class Ctx:
     def unit(self) -> str:
         return f"{self.proto.package}@{self.iface}.service"
 
-    # ---------- состояние ----------
+    # ---------- state ----------
     def configured(self) -> bool:
         return (os.path.isfile(self.conf_path) and os.path.getsize(self.conf_path) > 0
                 and os.path.isfile(self.server_path))
 
     def require_configured(self):
         if not self.configured():
-            raise Fail("not_configured", self.prog, code=3)
+            raise Fail("not_configured", self.prog, code=EXIT_NOT_CONFIGURED)
 
     def ensure_dirs(self):
         for d in (self.root, self.etc, self.clients_dir, self.data, self.backup_dir):
@@ -76,11 +75,9 @@ class Ctx:
         for d in (self.etc, self.clients_dir, self.data, self.backup_dir):
             os.chmod(d, 0o700)
 
-    # ---------- настройки и сервер ----------
+    # ---------- settings and server ----------
     def config(self) -> dict:
-        c = dict(DEFAULT_CONFIG)
-        c.update(read_kv(self.config_path))
-        return c
+        return {**DEFAULT_CONFIG, **read_kv(self.config_path)}
 
     def save_config(self, c: dict):
         write_kv(self.config_path, c, header=f"# {self.prog}: настройки / settings\n")
@@ -97,7 +94,7 @@ class Ctx:
     def write_format_version(self):
         atomic_write(self.format_path, f"{FORMAT_VERSION}\n")
 
-    # ---------- клиенты ----------
+    # ---------- clients ----------
     def clients(self) -> list:
         return read_csv(self.clients_csv, CLIENT_FIELDS)
 
@@ -105,10 +102,7 @@ class Ctx:
         write_csv(self.clients_csv, CLIENT_FIELDS, rows)
 
     def find(self, name):
-        for c in self.clients():
-            if c["name"] == name:
-                return c
-        return None
+        return next((c for c in self.clients() if c["name"] == name), None)
 
     def removed(self) -> list:
         return read_csv(self.removed_csv, REMOVED_FIELDS)
@@ -130,7 +124,7 @@ class Ctx:
 
 
 def read_csv(path, fields):
-    """CSV с заголовком. Без заголовка (ручная правка) — строки всё равно читаются по позициям; \\r срезается."""
+    """CSV with a header; a hand-edited file without one is still read by position. \\r is stripped."""
     try:
         with open(path, newline="") as f:
             text = f.read().replace("\r", "")
@@ -139,17 +133,13 @@ def read_csv(path, fields):
     lines = [x for x in text.split("\n") if x.strip()]
     if lines and lines[0].split(",")[0] == fields[0]:
         lines = lines[1:]
-    rows = []
-    for rec in csv.reader(lines):
-        rec = (rec + [""] * len(fields))[:len(fields)]
-        rows.append(dict(zip(fields, rec, strict=True)))
-    return rows
+    pad = [""] * len(fields)
+    return [dict(zip(fields, (rec + pad)[:len(fields)], strict=True)) for rec in csv.reader(lines)]
 
 
 def write_csv(path, fields, rows):
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=fields, lineterminator="\n", extrasaction="ignore")
     w.writeheader()
-    for r in rows:
-        w.writerow(r)
+    w.writerows(rows)
     atomic_write(path, buf.getvalue())

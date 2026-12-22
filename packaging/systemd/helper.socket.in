@@ -3,14 +3,14 @@ Description=@TITLE@ web panel helper socket (@PKG@)
 Documentation=@HOMEPAGE@
 
 [Socket]
-# только root и пользователь панели; на каждое соединение — свой короткий процесс помощника
+# root and the panel user only; one short helper process per connection
 ListenStream=/run/@PKG@-helper.sock
 SocketUser=root
 SocketGroup=@PKG@-web
 SocketMode=0660
 Accept=yes
 MaxConnections=16
-# остановка сокета (удаление пакета) убирает и файл сокета
+# stopping the socket (package removal) also removes the socket file
 RemoveOnStop=yes
 
 [Install]

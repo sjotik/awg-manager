@@ -2,12 +2,12 @@
 set -e
 case "$1" in
     remove|deconfigure)
-        # панель и помощник останавливаются, порт закрывается
+        # stop the panel and helper, close the port
         /opt/@PKG@/bin/@PKG@ _prerm || true
         find /opt/@PKG@/lib -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
         ;;
     upgrade)
-        # обновление: панель перезапустит postinst
+        # upgrade: postinst restarts the panel
         ;;
 esac
 exit 0

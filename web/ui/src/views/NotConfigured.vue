@@ -1,5 +1,5 @@
 <script setup>
-// Выбранный сервис установлен, но не настроен, или сервисов нет совсем: настройка и установка — здесь же
+// The selected service is installed but not set up, or there are none: setup and install right here
 import { computed } from 'vue'
 import { configured } from '../api.js'
 import Services from '../components/Services.vue'

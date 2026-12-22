@@ -1,5 +1,5 @@
 <script setup>
-// Документация к панели: те же файлы, что в репозитории (docs/panel.md, docs/panel.en.md), со скриншотами
+// Panel docs: the same files as in the repository (docs/panel.md, docs/panel.en.md), with screenshots
 import { computed, nextTick, ref, watch } from 'vue'
 import { prefs, t } from '../i18n.js'
 import { session } from '../api.js'

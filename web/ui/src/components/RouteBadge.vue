@@ -1,5 +1,5 @@
 <script setup>
-// Маршрут клиента одной пилюлей: что действует сейчас; если сработал резерв — с пометкой
+// Client route as one pill: what is effective now, marked when the fallback is active
 import { computed } from 'vue'
 import { t } from '../i18n.js'
 

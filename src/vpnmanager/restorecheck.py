@@ -1,14 +1,13 @@
-"""Проверка архива перед восстановлением: архив — это данные, а не команды.
+"""Archive checks before restore: an archive is data, never commands.
 
-Конфиги WireGuard исполняют строки PostUp/PreUp/PostDown/PreDown через оболочку от root, поэтому из архива
-ничего не берётся как есть:
-- etc/server — каждое значение по тем же правилам, что у setup (интерфейс, порт, подсеть, ключи, адрес);
-- конфиг сервера — только разрешённые ключи; команды допускаются, только если совпадают с теми, что
-  менеджер пишет сам для этих значений (иначе — отказ; из терминала — restore --trust после предупреждения);
-- конфиги outbound'ов разбираются и пишутся заново так же, как при outbound add (без команд, DNS, Table);
-- реестры (clients.csv, outbounds.csv) — построчно по тем же правилам;
-- в etc остаются только известные файлы, остальное отбрасывается.
-Размер распаковки и число файлов ограничены: архив-бомба не заполнит диск.
+WireGuard configs run PostUp/PreUp/PostDown/PreDown through a root shell, so nothing is taken as is:
+- etc/server: every value is validated like setup does (interface, port, subnet, keys, address);
+- the server config: only known keys; hook commands only if equal to what the manager itself writes for
+  these values (else refused; from a terminal restore --trust after a warning);
+- outbound configs are parsed and rewritten like outbound add does (no hooks, DNS, Table);
+- registries (clients.csv, outbounds.csv) are checked line by line;
+- only known files stay in etc.
+Unpacked size and file count are capped so an archive bomb cannot fill the disk.
 """
 
 import ipaddress
@@ -18,12 +17,13 @@ import re
 import shutil
 import tarfile
 
-from . import netutil, outbound
+from . import limits, netutil, outbound
 from .conf import parse as parse_conf
 from .store import CLIENT_FIELDS, read_csv, write_csv
 from .util import Fail, read_kv
 
-MAX_TOTAL, MAX_MEMBERS = 512 << 20, 20000
+MAX_TOTAL, MAX_MEMBERS = 512 << 20, 20000       # unpacked bytes and entries
+HOOK_TAIL = 200                                 # chars of each foreign hook shown
 KEY = r"[A-Za-z0-9+/]{42,43}=?"
 IFACE = r"[A-Za-z0-9_=+.-]{1,15}"
 NUM = r"[0-9]{1,10}"
@@ -45,8 +45,15 @@ def bad(path, what):
     raise Fail("restore_bad_value", path, what)
 
 
+def _rm(p):
+    if os.path.isdir(p) and not os.path.islink(p):
+        shutil.rmtree(p)
+    else:
+        os.unlink(p)
+
+
 def check_members(tf, path):
-    """Только обычные файлы и каталоги внутри архива, ограничение размера и числа файлов."""
+    """Only regular files and dirs inside the archive; size and count limits."""
     total, members = 0, tf.getmembers()
     if len(members) > MAX_MEMBERS:
         raise Fail("restore_bad_archive", path)
@@ -65,7 +72,7 @@ def check_server(path, s: dict):
     for k, rx in SERVER_RULES.items():
         if k in s and not re.fullmatch(rx, s[k]):
             bad(path, k)
-    if not 1 <= int(s["port"]) <= 65535:
+    if not limits.PORT_MIN <= int(s["port"]) <= limits.PORT_MAX:
         bad(path, "port")
     net = netutil.parse_subnet(s["subnet"])
     if not net:
@@ -79,8 +86,8 @@ def check_server(path, s: dict):
         bad(path, "endpoint")
 
 
-def check_server_conf(ctx, path, text, s, trust) -> list:
-    """Ключи конфига сервера. Возвращает список «чужих» команд (пусто — всё своё)."""
+def check_server_conf(ctx, path, text, s) -> list:
+    """Validate server config keys. → foreign hook commands ([] if all are ours)."""
     from .setup import server_conf
     if "[Interface]" not in text:
         bad(path, "[Interface]")
@@ -91,13 +98,11 @@ def check_server_conf(ctx, path, text, s, trust) -> list:
         if st.startswith("[") and st not in ("[Interface]", "[Peer]"):
             bad(path, st[:20])
     iface, peers = parse_conf(text)
-    for k in iface:
-        if k not in IFACE_KEYS:
-            bad(path, k)
+    for k in set(iface) - IFACE_KEYS:
+        bad(path, k)
     for p in peers:
-        for k in p:
-            if k not in PEER_KEYS:
-                bad(path, k)
+        for k in set(p) - PEER_KEYS:
+            bad(path, k)
         if not re.fullmatch(KEY, p.get("PublicKey", "")):
             bad(path, "PublicKey")
     own, _ = parse_conf(server_conf(ctx, s))
@@ -120,7 +125,7 @@ def check_clients(path, csv_path):
 
 
 def sanitize_outbounds(path, d):
-    """Реестр — построчно; конфиги — разобрать и записать заново, как outbound add."""
+    """Registry line by line; configs parsed and rewritten like outbound add."""
     if not os.path.isdir(d):
         return
     rows = read_csv(os.path.join(d, "outbounds.csv"), outbound.FIELDS)
@@ -142,7 +147,7 @@ def sanitize_outbounds(path, d):
                 fh.write(outbound.render(i, p))
         keep.append(f"ob{r['id']}.conf")
     write_csv(os.path.join(d, "outbounds.csv"), outbound.FIELDS, rows)
-    # страны outbound'ов (флаги): только известные имена, код из двух букв, известный источник
+    # outbound countries (flags): known names, two-letter code, plausible source
     gp = os.path.join(d, "geo.json")
     if os.path.isfile(gp):
         names = {r["name"] for r in rows}
@@ -158,15 +163,13 @@ def sanitize_outbounds(path, d):
         with open(gp, "w") as fh:
             json.dump(clean, fh)
         keep.append("geo.json")
-    for f in os.listdir(d):                     # всё прочее в каталоге outbound'ов — не наше
+    for f in os.listdir(d):                     # anything else in the outbounds dir is not ours
         if f not in keep and f != "outbounds.csv":
-            p = os.path.join(d, f)
-            if os.path.isfile(p):
-                os.unlink(p)
+            _rm(os.path.join(d, f))
 
 
 def sanitize(ctx, tmp, path, trust=False) -> list:
-    """Проверить и вычистить распакованный архив. Возвращает чужие команды (если trust их допустил)."""
+    """Check and clean an unpacked archive. → foreign hook commands (when trust allowed them)."""
     etc = os.path.join(tmp, "etc")
     s = read_kv(os.path.join(etc, "server"))
     check_server(path, s)
@@ -175,21 +178,17 @@ def sanitize(ctx, tmp, path, trust=False) -> list:
     if not os.path.isfile(conf_file):
         raise Fail("restore_bad_archive", path)
     with open(conf_file, encoding="utf-8", errors="replace") as f:
-        foreign = check_server_conf(ctx, path, f.read(), s, trust)
+        foreign = check_server_conf(ctx, path, f.read(), s)
     if foreign and not trust:
-        raise Fail("restore_hooks", path, "\n  ".join(x[:200] for x in foreign))
+        raise Fail("restore_hooks", path, "\n  ".join(x[:HOOK_TAIL] for x in foreign))
     csv_path = os.path.join(tmp, "clients", "clients.csv")
     if os.path.isfile(csv_path):
         check_clients(path, csv_path)
     sanitize_outbounds(path, os.path.join(etc, "outbounds"))
-    for f in os.listdir(etc):                   # в etc — только известные файлы
+    for f in os.listdir(etc):                   # only known files stay in etc
         p = os.path.join(etc, f)
-        if f in ETC_FILES or f == iface + ".conf" or (f == "outbounds" and os.path.isdir(p)):
-            continue
-        if os.path.isdir(p):
-            shutil.rmtree(p)
-        else:
-            os.unlink(p)
+        if not (f in ETC_FILES or f == iface + ".conf" or (f == "outbounds" and os.path.isdir(p))):
+            _rm(p)
     cdir = os.path.join(tmp, "clients")
     if os.path.isdir(cdir):
         for f in os.listdir(cdir):
@@ -197,10 +196,7 @@ def sanitize(ctx, tmp, path, trust=False) -> list:
             ok = f in ("clients.csv", "removed.csv", "key_history.csv") or re.fullmatch(
                 r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}\.conf", f)
             if not ok or not os.path.isfile(p):
-                if os.path.isdir(p):
-                            shutil.rmtree(p)
-                else:
-                    os.unlink(p)
+                _rm(p)
     return foreign
 
 

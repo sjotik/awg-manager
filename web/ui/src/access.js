@@ -1,4 +1,4 @@
-// Доступ к панели: режим, порт, список IP и пробная смена (общая для раздела «Доступ» и баннера подтверждения)
+// Panel access: mode, port, allow list and trial change (shared by the Access section and the confirm banner)
 import { reactive } from 'vue'
 import { api } from './api.js'
 
@@ -8,8 +8,8 @@ export async function loadAccess() {
   try {
     const r = await api('access')
     access.info = r.access
-    access.skew = r.access.now ? r.access.now - Math.floor(Date.now() / 1000) : 0   // часы сервера и браузера
-  } catch { /* раздел покажет ошибку сам */ }
+    access.skew = r.access.now ? r.access.now - Math.floor(Date.now() / 1000) : 0   // server vs browser clock
+  } catch { /* the section shows the error */ }
   return access.info
 }
 

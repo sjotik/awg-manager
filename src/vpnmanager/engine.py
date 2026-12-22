@@ -1,20 +1,20 @@
-"""Движок AmneziaWG: модуль ядра (kernel), amneziawg-go из пакета (userspace) или своя свежая сборка (build).
+"""AmneziaWG engine: kernel module (kernel), packaged amneziawg-go (userspace) or a fresh local build (build).
 
-awg-quick сам выбирает модуль ядра, если он загружается, иначе запускает amneziawg-go. Поэтому
-kernel = «наш модуль собран через DKMS», а при userspace/build нашего модуля в системе нет.
+awg-quick uses the kernel module when it loads and falls back to amneziawg-go, so kernel means "our module is
+built with DKMS", while with userspace/build our module is not installed.
 """
 
 import os
 
 from . import kmod, outbound, system, ui
 from .i18n import t
-from .util import Fail
+from .util import EXIT_USAGE, Fail
 
 ENGINES = ("kernel", "userspace", "build")
 
 
 def kernel_problems(ctx) -> tuple:
-    """(тексты причин, пакеты для установки, чужой модуль)."""
+    """(reason texts, packages to install, foreign module)."""
     foreign = kmod.foreign_module()
     if foreign:
         return [], [], foreign
@@ -23,7 +23,7 @@ def kernel_problems(ctx) -> tuple:
 
 
 def prepare_kernel(ctx, problems=None, pkgs=None, foreign=None) -> None:
-    """Собрать и загрузить модуль. Fail с причиной, если нельзя; служба не трогается."""
+    """Build and load the module; Fail with the reason if impossible. The service is left alone."""
     if problems is None:
         problems, pkgs, foreign = kernel_problems(ctx)
     if foreign:
@@ -37,13 +37,13 @@ def prepare_kernel(ctx, problems=None, pkgs=None, foreign=None) -> None:
 
 
 def left_packages_hint() -> None:
-    """dkms, заголовки и компилятор не удаляем: ими может пользоваться что-то ещё."""
+    """dkms, headers and the compiler stay: something else may use them."""
     if kmod.installed("dkms"):
         ui.say("kmod_left_pkgs")
 
 
 def running(ctx) -> str:
-    """Что работает на самом деле: kernel | build | userspace | '' (интерфейса нет)."""
+    """What actually runs: kernel | build | userspace | '' (no interface)."""
     kind = kmod.iface_kind(ctx.iface)
     if kind == "kernel":
         return "kernel"
@@ -53,14 +53,13 @@ def running(ctx) -> str:
 
 
 def engine_cmd(ctx, target):
-    """awg-manager engine [kernel|userspace|build]: без аргумента — состояние, иначе переключение."""
+    """awg-manager engine [kernel|userspace|build]: show the state, or switch."""
     from . import manage, setup
     ctx.require_configured()
-    s = ctx.server()
     if not target:
         return manage.status(ctx, engine_only=True)
     if target not in ENGINES:
-        raise Fail("bad_args", "kernel | userspace | build", code=2)
+        raise Fail("bad_args", "kernel | userspace | build", code=EXIT_USAGE)
     if not ui.ask_yes_no(t("q_engine_switch", t("engine_" + target)), True):
         ui.say("cancelled")
         return 0
@@ -71,11 +70,10 @@ def engine_cmd(ctx, target):
             raise Fail("engine_build_failed")
     else:
         setup.drop_engine(ctx)
-    outbound.stop_all(ctx)                      # туннели outbound'ов тоже держат модуль ядра
+    outbound.stop_all(ctx)                      # outbound tunnels hold the kernel module too
     system.systemctl("stop", ctx.unit, check=False)
-    removed = False
-    if target != "kernel":
-        removed = kmod.remove(ctx, quiet=True)
+    removed = target != "kernel" and kmod.remove(ctx, quiet=True)
+    s = ctx.server()
     s["engine"] = target
     ctx.save_server(s)
     system.systemctl("start", ctx.unit, check=False)

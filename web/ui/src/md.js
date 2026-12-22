@@ -1,5 +1,5 @@
-// Небольшой разбор Markdown для страницы документации (без пакета): заголовки, абзацы, списки, цитаты,
-// таблицы, код, картинки, ссылки, **жирный**, `код`. Источник — свои файлы docs/*.md, но HTML всё равно экранируется.
+// Small Markdown parser for the docs page (no package): headings, paragraphs, lists, quotes, tables, code,
+// images, links, **bold**, `code`. The source is our own docs/*.md, but HTML is still escaped.
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 export function slug(s) {
@@ -18,7 +18,7 @@ function inline(s, img) {
 const ITEM = /^\s*([-*]|\d+\.)\s+/
 const indent = (s) => s.match(/^\s*/)[0].length
 
-// список с вложенными: пункт глубже первого — внутрь предыдущего; строка без маркера — продолжение пункта
+// nested lists: a deeper item goes into the previous one; a line without a marker continues the item
 function list(block, img) {
   const base = indent(block[0])
   const ordered = /^\s*\d+\./.test(block[0])

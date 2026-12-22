@@ -1,5 +1,5 @@
 <script setup>
-// Вариант A «карта прежде всего»: плавающее боковое меню, Обзор со схемой
+// App shell: floating side menu, Overview with the topology
 import Brand from '../components/Brand.vue'
 import { computed, defineAsyncComponent } from 'vue'
 import { t } from '../i18n.js'
@@ -9,28 +9,28 @@ import { route, href } from '../router.js'
 import { status, attention } from '../store.js'
 import Icon from '../components/Icon.vue'
 import TopTools from '../components/TopTools.vue'
-import OverviewA from '../views/OverviewA.vue'
+import Overview from '../views/Overview.vue'
 import Clients from '../views/Clients.vue'
 import Cascade from '../views/Cascade.vue'
 import Traffic from '../views/Traffic.vue'
 import Server from '../views/Server.vue'
-loadUpdate()   // итог последней проверки — без сети, для метки «доступна vX»
-const Docs = defineAsyncComponent(() => import('../views/Docs.vue'))   // документация — отдельным файлом, грузится при открытии
+loadUpdate()   // last check result (offline) for the "vX available" badge
+const Docs = defineAsyncComponent(() => import('../views/Docs.vue'))   // docs are a separate chunk loaded on demand
 import NotConfigured from '../views/NotConfigured.vue'
 import ServiceSwitch from '../components/ServiceSwitch.vue'
 import { configured } from '../api.js'
-const none = computed(() => configured().length === 0)      // ни одного настроенного сервиса
+const none = computed(() => configured().length === 0)      // no configured service
 
 const pages = computed(() => none.value ? ['overview', 'server']
   : ['overview', 'clients', ...(session.cascade ? ['cascade'] : []), 'traffic', 'server'])
-const views = { overview: OverviewA, clients: Clients, cascade: Cascade, traffic: Traffic, server: Server, docs: Docs }
+const views = { overview: Overview, clients: Clients, cascade: Cascade, traffic: Traffic, server: Server, docs: Docs }
 const page = computed(() => (route.parts[0] === 'docs' ? 'docs' : pages.value.includes(route.parts[0]) ? route.parts[0] : 'overview'))
-// второй уровень: имя клиента как есть, раздел сервера — его название
+// second level: the client name as is, a server section by its title
 const crumb = computed(() => { const p = route.parts[1]; return !p ? null : route.parts[0] === 'server' ? t(p) : p })
 </script>
 
 <template>
-  <div class="shell-a">
+  <div class="shell">
     <nav class="side glass" :aria-label="t('app')">
       <div class="brand"><Brand /><span>{{ session.package }}</span></div>
       <ServiceSwitch />

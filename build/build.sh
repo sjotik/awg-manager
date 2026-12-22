@@ -1,24 +1,27 @@
 #!/bin/bash
 #
-# Сборка пакетов .deb в dist/.
-#   build/build.sh                 все пакеты: wg-manager (all), awg-manager (amd64, arm64), awg-manager-panel (all)
-#   build/build.sh awg amd64       один пакет (wg | awg ARCH | panel)
-# Веб-панель — отдельный пакет awg-manager-panel: одна на сервер, управляет обоими сервисами.
-# Бинарники AmneziaWG берутся из build/out/awg-ARCH (если нет — собираются build/binaries.sh),
-# исходники модуля ядра — из build/out/kmod-src (build/kmod-src.sh).
+# Builds .deb packages into dist/.
+#   build/build.sh                 all: wg-manager (all), awg-manager (amd64, arm64), awg-manager-panel (all)
+#   build/build.sh awg amd64       one package (wg | awg ARCH | panel)
+# The web panel is a separate package, awg-manager-panel: one per server, manages both services.
+# AmneziaWG binaries come from build/out/awg-ARCH (built by build/binaries.sh if missing),
+# kernel module sources from build/out/kmod-src (build/kmod-src.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 VERSION="$(python3 -c 'import sys; sys.path.insert(0,"src"); import vpnmanager; print(vpnmanager.__version__)')"
 MAINTAINER="${MAINTAINER:-vpn-managers maintainers <noreply@example.invalid>}"
 HOMEPAGE="${HOMEPAGE:-https://github.com/sjotik/awg-manager}"
+NODE_IMAGE="${NODE_IMAGE:-node:22-bookworm-slim}"     # UI build
+DEB_IMAGE="${DEB_IMAGE:-debian:bookworm}"             # dpkg-deb
+RELEASE_KEY_FILE="${RELEASE_KEY_FILE:-packaging/release-key.gpg}"
 mkdir -p dist
 
-# Интерфейс веб-панели (Vue): собирается в контейнере с node — на машине сборки node не нужен.
-# Готовые файлы — web/ui/dist, в пакете панели — /opt/awg-manager-panel/web.
+# Web panel UI (Vue) is built in a node container, so the build host needs no node.
+# Output: web/ui/dist, installed as /opt/awg-manager-panel/web.
 build_ui() {
     [[ -n "${UI_BUILT:-}" ]] && return
-    docker run --rm -v "$ROOT/web/ui:/ui" -v "$ROOT/docs:/docs:ro" -e DOCS_DIR=/docs -w /ui node:22-bookworm-slim \
+    docker run --rm -v "$ROOT/web/ui:/ui" -v "$ROOT/docs:/docs:ro" -e DOCS_DIR=/docs -w /ui "$NODE_IMAGE" \
         sh -c 'npm ci --no-audit --no-fund --loglevel=error >/dev/null && npx vite build >/dev/null' \
         || { echo "не собран интерфейс панели" >&2; exit 1; }
     UI_BUILT=1
@@ -37,7 +40,7 @@ Environment=WG_SUDO=1"
         [[ -f build/out/kmod-src/dkms.conf ]] || build/kmod-src.sh
     elif [[ "$proto" == panel ]]; then
         pkg=awg-manager-panel; title=VPN; iface=""; quick=""
-        depends="python3 (>= 3.10), iproute2, qrencode"         # QR клиентов в панели
+        depends="python3 (>= 3.10), iproute2, qrencode"         # client QR codes in the panel
         env=""
         [[ -s build/out/flags/de.png ]] || build/flags.sh
     else
@@ -48,7 +51,7 @@ Environment=WG_SUDO=1"
 
     local stage
     stage="$(mktemp -d)"
-    chmod 755 "$stage"      # иначе корень пакета получит 700 от mktemp
+    chmod 755 "$stage"      # otherwise the package root gets 700 from mktemp
     local opt="$stage/opt/$pkg"
     mkdir -p "$opt/bin" "$opt/lib" "$stage/usr/bin" "$stage/lib/systemd/system" "$stage/DEBIAN"
 
@@ -64,7 +67,7 @@ Environment=WG_SUDO=1"
     chmod 755 "$opt/bin/$pkg"
     ln -s "/opt/$pkg/bin/$pkg" "$stage/usr/bin/$pkg"
 
-    unit() {   # шаблон юнита: строка @ENV@ заменяется строками окружения (у wg их нет)
+    unit() {   # unit template: the @ENV@ line becomes environment lines (none for wg)
         subst "packaging/systemd/$1.service.in" | ENV_LINES="$env" python3 -c '
 import os, sys
 env = os.environ["ENV_LINES"]
@@ -76,8 +79,8 @@ for line in sys.stdin:
     sys.stdout.write(line)' > "$stage/lib/systemd/system/$2.service"
     }
     if [[ "$proto" == panel ]]; then
-        # веб-панель: интерфейс, флаги стран outbound'ов (PNG 48×36, flag-icons, MIT), служба без прав
-        # и помощник от root по сокету
+        # web panel: UI, outbound country flags (PNG 48×36, flag-icons, MIT), unprivileged unit
+        # and the root helper behind a socket
         build_ui
         mkdir -p "$opt/web" && cp -R web/ui/dist/. "$opt/web/"
         mkdir -p "$opt/web/flags" && install -m 644 build/out/flags/*.png build/out/flags/LICENSE "$opt/web/flags/"
@@ -91,21 +94,21 @@ for line in sys.stdin:
         subst packaging/systemd/collect.timer.in > "$stage/lib/systemd/system/$pkg-collect.timer"
     fi
 
-    # открытый ключ подписи релизов: update install проверяет им SHA256SUMS.asc (build/release-key.sh)
-    if [[ -s "${RELEASE_KEY_FILE:-packaging/release-key.gpg}" ]]; then
-        mkdir -p "$opt/share" && install -m 644 "${RELEASE_KEY_FILE:-packaging/release-key.gpg}" "$opt/share/release-key.gpg"
+    # release signing public key: update install verifies SHA256SUMS.asc with it (build/release-key.sh)
+    if [[ -s "$RELEASE_KEY_FILE" ]]; then
+        mkdir -p "$opt/share" && install -m 644 "$RELEASE_KEY_FILE" "$opt/share/release-key.gpg"
     fi
 
     if [[ "$proto" == awg ]]; then
         install -m 755 "build/out/awg-$arch/amneziawg-go" "build/out/awg-$arch/awg" "build/out/awg-$arch/awg-quick" \
             packaging/amneziawg-go-run "$opt/bin/"
         install -m 644 "build/out/awg-$arch/VERSIONS" "$opt/VERSIONS"
-        # исходники модуля ядра: собираются на сервере через DKMS (awg-manager engine kernel)
+        # kernel module sources, built on the server by DKMS (awg-manager engine kernel)
         mkdir -p "$opt/kmod" && cp -R build/out/kmod-src/. "$opt/kmod/"
         find "$opt/kmod" -type d -exec chmod 755 {} + && find "$opt/kmod" -type f -exec chmod 644 {} +
-        unit outbound@ "$pkg-outbound@"    # туннели каскада к выходным серверам (proto.cascade)
-        unit cascade "$pkg-cascade"        # правила каскада при загрузке
-        unit balancer "$pkg-balancer"      # наблюдатель каскада: пробы, выбор outbound'а
+        unit outbound@ "$pkg-outbound@"    # cascade tunnels to exit servers (proto.cascade)
+        unit cascade "$pkg-cascade"        # cascade rules at boot
+        unit balancer "$pkg-balancer"      # cascade watcher: probes, outbound pick
     fi
 
     local deb_dir=packaging/debian
@@ -118,7 +121,7 @@ for line in sys.stdin:
     done
 
     local deb="dist/${pkg}_${VERSION}_${arch}.deb"
-    docker run --rm -v "$stage:/stage" -v "$ROOT/dist:/dist" debian:bookworm \
+    docker run --rm -v "$stage:/stage" -v "$ROOT/dist:/dist" "$DEB_IMAGE" \
         dpkg-deb --root-owner-group -Zxz --build /stage "/$deb" >/dev/null
     rm -rf "$stage"
     (cd dist && shasum -a 256 "$(basename "$deb")" > "$(basename "$deb").sha256")

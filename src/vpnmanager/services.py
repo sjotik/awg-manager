@@ -1,15 +1,14 @@
-"""Сервисы под управлением панели: какие пакеты проекта установлены, настроены ли, и значения для первичной
-настройки нового (подсеть и порт, не пересекающиеся с уже работающим; интерфейс и адрес — от соседа).
+"""Services managed by the panel: which project packages are installed and configured, and setup defaults
+for a new one (subnet and port not clashing with running services; interface and address from a neighbour).
 """
 
 import ipaddress
 import os
 
-from . import release, system
+from . import limits, release, system
 from .proto import PROTOS
 from .store import Ctx
 from .util import read_kv
-from . import limits
 
 
 def prog(proto) -> str:
@@ -25,8 +24,9 @@ def info(proto) -> dict:
          "engine": proto.bundled_bins, "installed": installed(proto)}
     if d["installed"]:
         ctx = Ctx(proto)
-        d.update(version=release.installed_version(proto.package), configured=ctx.configured(),
-                 active=ctx.configured() and system.unit_active(ctx.unit))
+        conf = ctx.configured()
+        d.update(version=release.installed_version(proto.package), configured=conf,
+                 active=conf and system.unit_active(ctx.unit))
     return d
 
 
@@ -38,19 +38,16 @@ def configured() -> list:
     return [p for p in PROTOS.values() if installed(p) and Ctx(p).configured()]
 
 
-def endpoint() -> str:
-    """Адрес сервера для клиентов: из настроенного сервиса, иначе — определить."""
-    for p in configured():
-        e = read_kv(Ctx(p).server_path).get("endpoint")
-        if e:
-            return e
-    return ""
+def endpoint(done=None) -> str:
+    """Client-facing server address taken from a configured service, "" if none."""
+    return next((e for p in (done or configured()) if (e := read_kv(Ctx(p).server_path).get("endpoint"))), "")
 
 
 def suggest(proto) -> dict:
-    """Значения формы первичной настройки сервиса."""
+    """Defaults for the service setup form."""
+    done = configured()
     used_nets, used_ports, wan = [], set(), ""
-    for p in configured():
+    for p in done:
         s = read_kv(Ctx(p).server_path)
         try:
             used_nets.append(ipaddress.ip_network(s.get("subnet", ""), strict=False))
@@ -64,5 +61,5 @@ def suggest(proto) -> dict:
     while port in used_ports or system.udp_port_owner(port):
         port = limits.random_port()
     return {"subnet": subnet, "port": port, "iface": wan or system.default_wan(),
-            "ifaces": system.interfaces(exclude=tuple(Ctx(p).iface for p in configured())),
-            "endpoint": endpoint() or system.public_ip(), "dns": limits.DEFAULT_DNS}
+            "ifaces": system.interfaces(exclude=tuple(Ctx(p).iface for p in done)),
+            "endpoint": endpoint(done) or system.public_ip(), "dns": limits.DEFAULT_DNS}

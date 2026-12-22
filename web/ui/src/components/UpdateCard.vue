@@ -1,12 +1,12 @@
 <script setup>
-// Сервер → Состояние: проверка новой версии и установка из релиза (подпись и сумма проверяются на сервере)
+// Server → State: check for a new version and install from the release (the server verifies signature and sums)
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { t, ago } from '../i18n.js'
 import { api } from '../api.js'
 import { ask, attempt, notify } from '../ui.js'
 import { upd, loadUpdate } from '../update.js'
 import Icon from './Icon.vue'
-import { POLL_INSTALL_MS } from '../limits.js'
+import { INSTALL_TIMEOUT_MS, POLL_INSTALL_MS, RELOAD_DELAY_MS } from '../limits.js'
 
 const info = computed(() => upd.info)
 const busy = ref('')
@@ -24,19 +24,19 @@ async function check() {
 async function install() {
   if (!await ask(t('updInstallQ', info.value.latest), { warn: t('updInstallWarn') })) return
   busy.value = 'install'
-  const r = await attempt(() => api('update/install', { method: 'POST', body: {}, timeout: 170000 }))
+  const r = await attempt(() => api('update/install', { method: 'POST', body: {}, timeout: INSTALL_TIMEOUT_MS }))
   busy.value = ''
   if (r) { upd.waiting = info.value.latest; watchInstall() }
 }
 
-// во время установки панель перезапускается: ждём, пока снова ответит с новой версией, и перезагружаем страницу
+// the panel restarts during install: wait until it answers with the new version, then reload the page
 function watchInstall() {
   clearInterval(timer)
   const target = upd.waiting
   timer = setInterval(async () => {
     const i = await loadUpdate()
     if (!i) return
-    if (target && i.current === target) { clearInterval(timer); upd.waiting = false; notify(t('updDone', target)); setTimeout(() => location.reload(), 1200) }
+    if (target && i.current === target) { clearInterval(timer); upd.waiting = false; notify(t('updDone', target)); setTimeout(() => location.reload(), RELOAD_DELAY_MS) }
     else if (!i.installing && i.install?.result === 'failed') { clearInterval(timer); upd.waiting = false; notify(t('updFailed', i.install.log || ''), true) }
   }, POLL_INSTALL_MS)
 }

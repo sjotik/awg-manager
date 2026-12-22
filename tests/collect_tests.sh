@@ -1,8 +1,8 @@
 #!/bin/bash
 #
-# Учёт трафика: точность по клиентам и сохранность при перезапуске службы (счётчики интерфейса обнуляются).
-# Сервер и два клиента в своей сети; трафик — скачивание с самого сервера через туннель.
-#   tests/collect_tests.sh [awg|wg]     по умолчанию awg
+# Traffic accounting: per-client accuracy and survival across service restarts (interface counters reset).
+# Server and two clients on their own network; traffic is a download from the server through the tunnel.
+#   tests/collect_tests.sh [awg|wg]     default awg
 #
 set -uo pipefail
 cd "$(dirname "$0")"
@@ -23,10 +23,10 @@ cleanup() { docker rm -f "$SRV" "$SRV-c1" "$SRV-c2" >/dev/null 2>&1; docker netw
 trap cleanup EXIT
 cleanup
 
-# итог клиента в статистике (stats --json, total_bytes); скачать N байт клиентом $1 с сервера
+# client total in stats (stats --json, total_bytes); client $1 downloads N bytes from the server
 total() { srv "$PKG stats --json" | python3 -c "import json,sys; print(next(c['total_bytes'] for c in json.load(sys.stdin)['clients'] if c['name']=='$1'))"; }
 fetch() { cli "$1" "curl -s -m120 -o /dev/null -w '%{size_download}' http://10.88.0.1:8000/bytes/$2"; }
-# прирост в пределах накладных расходов туннеля и TCP: от объёма до +15 %
+# growth within tunnel and TCP overhead: from the size up to +15 %
 near() { python3 -c "import sys; d=$1; n=$2; sys.exit(0 if n <= d <= n * 1.15 else 1)"; }
 
 section "стенд"
@@ -41,7 +41,7 @@ done
 for _ in $(seq 1 60); do srv "systemctl is-system-running 2>/dev/null" | grep -qE "running|degraded" && break; sleep 1; done
 srv "apt-get update -qq >/dev/null 2>&1; apt-get install -y -q $DEB_IN >/tmp/i.log 2>&1" || { srv "tail -5 /tmp/i.log"; exit 1; }
 srv "$PKG setup -y --subnet 10.88.0.0/24 --port 51830 --endpoint $SRV_IP --iface eth0 --qr no >/dev/null 2>&1"
-# «интернет» — сам сервер: файлы точного размера на адресе туннеля
+# the server itself is the "internet": exact-size files on the tunnel address
 docker cp internet.py "$SRV:/internet.py"
 srv "systemd-run --quiet --unit=coll-http python3 /internet.py"
 for i in 1 2; do

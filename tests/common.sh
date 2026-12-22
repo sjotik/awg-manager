@@ -1,4 +1,4 @@
-# Общие переменные тестов: архитектура стенда и пакет под неё.
+# Shared test variables: test bed architecture and its package.
 # shellcheck shell=bash
 case "$(docker info --format '{{.Architecture}}' 2>/dev/null)" in
     aarch64|arm64) ARCH=arm64 ;;

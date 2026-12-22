@@ -1,4 +1,4 @@
-"""Команда setup: новый сервер."""
+"""setup command: a new server."""
 
 import os
 import secrets
@@ -10,29 +10,40 @@ import time
 from . import cascade, engine as engine_mod, firewall, i18n, kmod, netutil, system, ui
 from .conf import normalize
 from .i18n import t
-from .util import Fail, atomic_write, run, write_tar
 from . import limits
+from .store import DEFAULT_CONFIG
+from .util import EXIT_USAGE, Fail, atomic_write, run, write_tar
 
 DEFAULT_SUBNET = limits.SERVICE_SUBNETS[0]
+# AmneziaWG obfuscation: junk packets Jc/Jmin/Jmax, padding S1/S2 (S1 + S_FORBIDDEN_GAP must not equal S2:
+# init and response packets would get the same size), header magics H1..H4 (distinct, above the WireGuard types)
+OBF_JUNK = {"jc": "4", "jmin": "40", "jmax": "70"}
+S_RANGE = (15, 150)
+S_FORBIDDEN_GAP = 56
+H_RANGE = (5, 2147483647)
+GO_REPO = "https://github.com/amnezia-vpn/amneziawg-go"
+GO_BUILD_PKGS = ("git", "golang-go", "ca-certificates")
+
+
+def _rand(lo, hi) -> int:
+    return lo + secrets.randbelow(hi - lo + 1)
 
 
 def gen_obfuscation() -> dict:
-    """Jc/Jmin/Jmax как на рабочем сервере; S1, S2: S1 + 56 != S2; H1..H4 — разные числа больше 4."""
-    s1 = 15 + secrets.randbelow(136)
-    while True:
-        s2 = 15 + secrets.randbelow(136)
-        if s1 + 56 != s2:
-            break
+    s1 = _rand(*S_RANGE)
+    s2 = _rand(*S_RANGE)
+    while s1 + S_FORBIDDEN_GAP == s2:
+        s2 = _rand(*S_RANGE)
     hs = set()
     while len(hs) < 4:
-        hs.add(5 + secrets.randbelow(2147483643))
-    h = sorted(hs, key=lambda _: secrets.randbelow(1000))
-    return {"jc": "4", "jmin": "40", "jmax": "70", "s1": str(s1), "s2": str(s2),
-            "h1": str(h[0]), "h2": str(h[1]), "h3": str(h[2]), "h4": str(h[3])}
+        hs.add(_rand(*H_RANGE))
+    h = list(hs)
+    secrets.SystemRandom().shuffle(h)
+    return {**OBF_JUNK, "s1": str(s1), "s2": str(s2), **{f"h{i}": str(v) for i, v in enumerate(h, 1)}}
 
 
 OBF_KEYS = ("Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4")
-OBF_KEYS_2 = ("S3", "S4", "I1", "I2", "I3", "I4", "I5")    # AmneziaWG 2.0: бывают у подхваченных серверов
+OBF_KEYS_2 = ("S3", "S4", "I1", "I2", "I3", "I4", "I5")    # AmneziaWG 2.0, seen on imported servers
 
 
 def obfuscation_lines(s: dict) -> str:
@@ -42,22 +53,25 @@ def obfuscation_lines(s: dict) -> str:
 def server_conf(ctx, s: dict) -> str:
     p = ctx.proto
     nat, flt = f"{p.nft_prefix}-nat", f"{p.nft_prefix}-filter"
-    text = (f"[Interface]\nPrivateKey = {s['private_key']}\nAddress = {s['server_ip']}/{s['subnet'].split('/')[1]}\n"
-            f"ListenPort = {s['port']}\n")
+    text = (f"[Interface]\nPrivateKey = {s['private_key']}\n"
+            f"Address = {s['server_ip']}/{s['subnet'].split('/')[1]}\nListenPort = {s['port']}\n")
     if p.obfuscation:
         text += obfuscation_lines(s)
-    text += (f"PostUp = nft add table ip {nat}; nft add chain ip {nat} postrouting {{ type nat hook postrouting priority 100 \\; }}; "
+    # the exact text matters: restore accepts only hooks identical to these (restorecheck)
+    text += (f"PostUp = nft add table ip {nat}; "
+             f"nft add chain ip {nat} postrouting {{ type nat hook postrouting priority 100 \\; }}; "
              f"nft add rule ip {nat} postrouting ip saddr {s['subnet']} oifname \"{s['wan_iface']}\" masquerade; "
-             f"nft add table inet {flt}; nft add chain inet {flt} forward {{ type filter hook forward priority 0 \\; }}; "
+             f"nft add table inet {flt}; "
+             f"nft add chain inet {flt} forward {{ type filter hook forward priority 0 \\; }}; "
              f"nft add rule inet {flt} forward iifname \"%i\" accept\n"
              f"PostDown = nft delete table ip {nat}; nft delete table inet {flt}\n")
     return normalize(text)
 
 
 def _check_port(ans, own_port=None):
-    """Порт 1..65535 и свободен. Текущий порт самого сервера (переустановка) считается свободным:
-    ядерный WireGuard держит сокет без имени процесса, и по ss его не отличить от чужого."""
-    if not ans.isdigit() or not 1 <= int(ans, 10) <= 65535:
+    """A free valid port. The server's own port (reinstall) counts as free: kernel WireGuard holds the socket
+    without a process name, so ss cannot tell it from a foreign one."""
+    if not ans.isdigit() or not limits.PORT_MIN <= int(ans, 10) <= limits.PORT_MAX:
         return None
     port = int(ans, 10)
     if own_port and str(port) == str(own_port):
@@ -68,7 +82,7 @@ def _check_port(ans, own_port=None):
 
 
 def collect_params(ctx, a) -> dict:
-    """Параметры установки: из ключей командной строки, остальное — вопросами (или по умолчанию с -y)."""
+    """Setup parameters from options; the rest asked (or defaults with -y)."""
     p = ctx.proto
     interactive_q = not ui.yes_mode()
 
@@ -76,9 +90,9 @@ def collect_params(ctx, a) -> dict:
         def strict(value):
             v = check(str(value))
             if isinstance(v, tuple):
-                raise Fail("port_busy", v[1], code=2)
+                raise Fail("port_busy", v[1], code=EXIT_USAGE)
             if v is None or v is False:
-                raise Fail(err, value, code=2)
+                raise Fail(err, value, code=EXIT_USAGE)
             return v
         if flag_value is not None:
             return strict(flag_value)
@@ -104,19 +118,14 @@ def collect_params(ctx, a) -> dict:
     endpoint = get(a.endpoint, t("q_endpoint"), system.public_ip(),
                    lambda x: x if x and netutil.valid_endpoint(x) else None, "bad_endpoint")
     dns = get(a.dns, t("q_dns"), limits.DEFAULT_DNS, netutil.parse_dns, "bad_dns")
-    if a.qr is not None:
-        qr = a.qr == "yes"
-    elif interactive_q:
-        qr = ui.ask_yes_no(t("q_qr"), True)
-    else:
-        qr = True
+    qr = a.qr == "yes" if a.qr is not None else not interactive_q or ui.ask_yes_no(t("q_qr"), True)
     engine, kcheck = "userspace", None
     if p.bundled_bins:
         if a.engine is not None:
             engine = a.engine
         elif interactive_q:
-            # модуль ядра — по умолчанию, если сервер подходит; без вопросов (-y) — userspace,
-            # чтобы ~700 МБ пакетов для сборки не ставились без явного --engine kernel
+            # kernel by default when the server supports it; with -y userspace, so ~700 MB of build
+            # packages are never installed without an explicit --engine kernel
             ui.say("kmod_checking")
             kcheck = engine_mod.kernel_problems(ctx)
             problems = kcheck[0]
@@ -133,7 +142,7 @@ def collect_params(ctx, a) -> dict:
                     return None
                 return {"1": "kernel", "2": "userspace", "3": "build"}.get(x)
             engine = get(None, t("q_engine"), "1" if ok_k else "2", pick_engine, "bad_engine")
-    keepalive = str(a.keepalive) if a.keepalive is not None else "25"
+    keepalive = str(a.keepalive) if a.keepalive is not None else DEFAULT_CONFIG["keepalive"]
     return {"subnet": subnet, "port": port, "wan": wan, "endpoint": endpoint, "dns": dns,
             "qr": qr, "engine": engine, "kcheck": kcheck, "keepalive": keepalive}
 
@@ -167,42 +176,42 @@ def check_conflicts(ctx):
 
 
 def backup(ctx, reason, path=None) -> str:
-    """Архив etc, clients, data в backup/ (или в path)."""
+    """tar.gz of etc, clients and data into backup/ (or path)."""
     path = path or os.path.join(ctx.backup_dir, f"{reason}-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz")
     return write_tar(path, (ctx.etc, ctx.clients_dir, ctx.data))
 
 
 def drop_engine(ctx):
-    """Убрать свою сборку: служба вернётся к amneziawg-go из пакета."""
+    """Drop the local build; the service goes back to the packaged amneziawg-go."""
     shutil.rmtree(ctx.proto.engine_dir, ignore_errors=True)
 
 
 def build_amneziawg_go(ctx):
-    """Свежая сборка amneziawg-go на сервере (как в скрипте). При неудаче остаётся бинарник из пакета."""
-    need = [p for p in ("git", "golang-go", "ca-certificates")
-            if subprocess.run(["dpkg-query", "-W", "-f=${Status}", p], capture_output=True, text=True)
-            .stdout.find("install ok installed") < 0]
+    """Build fresh amneziawg-go on the server; on failure the packaged binary stays."""
+    need = [p for p in GO_BUILD_PKGS if not kmod.installed(p)]
     tmp = tempfile.mkdtemp()
     try:
         if need:
             system.apt_install(*need)
         ui.say("building_go", "master")
-        run(["git", "clone", "-q", "--depth", "1", "https://github.com/amnezia-vpn/amneziawg-go", f"{tmp}/go"])
+        run(["git", "clone", "-q", "--depth", "1", GO_REPO, f"{tmp}/go"])
         env = dict(os.environ, CGO_ENABLED="0", HOME=tmp, GOCACHE=f"{tmp}/cache", GOPATH=f"{tmp}/gopath")
         with system.temp_swap():
             subprocess.run(["go", "build", "-trimpath", "-ldflags", "-s -w", "-o", f"{tmp}/amneziawg-go", "."],
                            cwd=f"{tmp}/go", env=env, check=True, capture_output=True)
         rev = run(["git", "-C", f"{tmp}/go", "rev-parse", "--short", "HEAD"]).strip()
-        # в engine/, а не в bin/: bin/ принадлежит пакету и перезаписывается при обновлении
+        # engine/, not bin/: bin/ belongs to the package and is overwritten on upgrade
         d = ctx.proto.engine_dir
         os.makedirs(d, exist_ok=True)
         os.chmod(d, 0o755)
-        shutil.copy(f"{tmp}/amneziawg-go", os.path.join(d, "amneziawg-go.new"))
-        os.chmod(os.path.join(d, "amneziawg-go.new"), 0o755)
-        os.replace(os.path.join(d, "amneziawg-go.new"), os.path.join(d, "amneziawg-go"))
-        atomic_write(os.path.join(d, "VERSION"), f"amneziawg-go master ({rev}), built {time.strftime('%Y-%m-%d')}\n", 0o644)
+        new = os.path.join(d, "amneziawg-go.new")
+        shutil.copy(f"{tmp}/amneziawg-go", new)
+        os.chmod(new, 0o755)
+        os.replace(new, os.path.join(d, "amneziawg-go"))
+        atomic_write(os.path.join(d, "VERSION"),
+                     f"amneziawg-go master ({rev}), built {time.strftime('%Y-%m-%d')}\n", 0o644)
         return True
-    except Exception:
+    except Exception:  # noqa: BLE001 - any build failure falls back to the packaged binary
         ui.warn("build_failed")
         drop_engine(ctx)
         return False
@@ -232,7 +241,7 @@ def setup(ctx, a):
         ui.say("install_hint")
     prm = collect_params(ctx, a)
 
-    if prm["qr"] and not system.run_ok(["sh", "-c", "command -v qrencode"]):
+    if prm["qr"] and not shutil.which("qrencode"):
         ui.say("installing_qrencode")
         try:
             system.apt_install("qrencode")
@@ -250,7 +259,7 @@ def setup(ctx, a):
     elif p.bundled_bins:
         drop_engine(ctx)
 
-    # ключи — до удаления старых файлов: если genkey упадёт, прежняя установка останется целой
+    # keys first: if genkey fails, the previous install stays intact
     priv = system.genkey(ctx)
     pub = system.pubkey(ctx, priv)
     ctx.ensure_dirs()
@@ -260,8 +269,8 @@ def setup(ctx, a):
         old_unit, old_conf = ctx.unit, ctx.conf_path
         system.systemctl("disable", "--now", old_unit, check=False)
         if cascade.active(ctx):
-            cascade.stop_units(ctx)             # наблюдатель вернул бы правила со старыми данными
-            cascade.teardown(ctx)               # правила привязаны к прежним интерфейсу и подсети
+            cascade.stop_units(ctx)             # the watcher would restore rules with old data
+            cascade.teardown(ctx)               # rules are bound to the old interface and subnet
         if old_conf != os.path.join(ctx.etc, ctx.proto.iface + ".conf") and os.path.exists(old_conf):
             os.unlink(old_conf)
         if os.path.exists(os.path.join(ctx.etc, "import")):
@@ -285,7 +294,7 @@ def setup(ctx, a):
         "endpoint": prm["endpoint"],
         "port": str(prm["port"]),
         "subnet": str(net),
-        "server_ip": str(list(net.hosts())[0]),
+        "server_ip": str(next(net.hosts())),
         "wan_iface": prm["wan"],
         "iface": ctx.proto.iface,
     }
@@ -300,7 +309,7 @@ def setup(ctx, a):
     ctx.save_clients([])
     ctx.write_format_version()
     atomic_write(ctx.conf_path, server_conf(ctx, s))
-    cascade.sync(ctx)                           # каскад остаётся включённым — с новыми интерфейсом и подсетью
+    cascade.sync(ctx)                           # cascade stays on, with the new interface and subnet
 
     system.systemctl("daemon-reload", check=False)
     system.systemctl("enable", ctx.unit, check=False)
@@ -314,7 +323,7 @@ def setup(ctx, a):
     if not ui.json_mode():
         firewall.warn_blockers(firewall.blockers(ctx, s["port"]))
     ui.say("setup_next", p.package)
-    from . import panelsetup                    # веб-панель (отдельный пакет): выключена, локально или из интернета
+    from . import panelsetup                    # web panel (separate package): off, local or public
     web_info = panelsetup.setup_ask(ctx, getattr(a, "web", None), getattr(a, "web_port", None))
     if ui.json_mode():
         ui.emit_json({"ok": True, "endpoint": s["endpoint"], "port": int(s["port"]), "subnet": s["subnet"],

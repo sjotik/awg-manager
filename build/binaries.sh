@@ -1,17 +1,17 @@
 #!/bin/bash
 #
-# Бинарники AmneziaWG для awg-manager под архитектуру: build/out/awg-ARCH/
-#   amneziawg-go — Go, CGO_ENABLED=0, кросс-компиляция (статический)
-#   awg          — C, статически на musl в Alpine: не зависит от версии glibc
-#                  (собранный на Debian 13 не запускается на Debian 12 и Ubuntu 22.04)
-#   awg-quick    — bash-скрипт из amneziawg-tools
+# AmneziaWG binaries for awg-manager per architecture: build/out/awg-ARCH/
+#   amneziawg-go — Go, CGO_ENABLED=0, cross-compiled (static)
+#   awg          — C, static on musl in Alpine: independent of the glibc version
+#                  (a Debian 13 build does not run on Debian 12 or Ubuntu 22.04)
+#   awg-quick    — bash script from amneziawg-tools
 #
-# Использование: build/binaries.sh amd64|arm64
+# Usage: build/binaries.sh amd64|arm64
 set -euo pipefail
 cd "$(dirname "$0")"
 ARCH="${1:?amd64|arm64}"
-# версии закреплены: релиз собирается из проверенного кода; обновлять вместе с прогоном тестов
-AWG_GO_REF="${AWG_GO_REF:-b5928efb6ca19f0153958460c3d141f04abc5c2e}"   # тег v3.1.20260828
+# pinned versions: releases build from tested code; bump together with a test run
+AWG_GO_REF="${AWG_GO_REF:-b5928efb6ca19f0153958460c3d141f04abc5c2e}"   # tag v3.1.20260828
 AWG_TOOLS_REF="${AWG_TOOLS_REF:-v3.1.20260812}"
 OUT="$PWD/out/awg-$ARCH"
 mkdir -p "$OUT"

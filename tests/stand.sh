@@ -1,12 +1,12 @@
 #!/bin/bash
 #
-# Чистый стенд для ручной проверки установки с нуля: сервер без пакетов и подставной «GitHub» с релизом
-# текущей версии из dist/, подписанным одноразовым тестовым ключом (настоящий ключ автора не нужен).
-# На сервере подставной источник релизов и тестовый ключ уже прописаны (/etc/awg-manager/release-source),
-# пакеты лежат в /srv/debs — как скачанные со страницы релиза. Порт панели 12345 — на 127.0.0.1 этой машины.
-#   tests/stand.sh up [образ]    поднять (по умолчанию vpnm-server:debian-trixie), заново — с чистого листа
-#   tests/stand.sh down          убрать
-#   tests/stand.sh shell         зайти на сервер
+# Clean bed for a manual install from scratch: a server without packages and a fake "GitHub" serving the
+# current release from dist/, signed with a throwaway test key (the real key is not needed).
+# The fake release source and test key are preconfigured (/etc/awg-manager/release-source); packages sit in
+# /srv/debs as if downloaded from the release page. Panel port 12345 is on 127.0.0.1 of this machine.
+#   tests/stand.sh up [image]    start (default vpnm-server:debian-trixie), always from scratch
+#   tests/stand.sh down          remove
+#   tests/stand.sh shell         shell on the server
 #
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -26,7 +26,7 @@ down() {
 
 case "${1:-}" in
     down) down; echo "стенд убран"; exit 0 ;;
-    shell) exec docker exec -it -e DEBIAN_FRONTEND=teletype "$SRV" bash ;;     # как на обычном сервере: apt задаёт вопросы
+    shell) exec docker exec -it -e DEBIAN_FRONTEND=teletype "$SRV" bash ;;     # like a normal server: apt asks questions
     up) ;;
     *) echo "usage: $0 up [образ] | down | shell"; exit 2 ;;
 esac
@@ -65,7 +65,7 @@ docker run -d --name "$SRV-mock" --network "$NET" --ip "$MOCK_IP" -v "$WORK/www:
     python3 -m http.server 8000 >/dev/null
 docker run -d --name "$SRV" --hostname stand --network "$NET" --ip "$SRV_IP" --privileged --cgroupns=host \
     -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock -p 127.0.0.1:12345:12345 "$IMAGE" >/dev/null
-# сеть тестовых выходов каскада (если поднята): стенд видит их, маршрут по умолчанию остаётся своим
+# cascade test exits network (if up): reachable from the bed, default route unchanged
 EXITS_NET=${EXITS_NET:-vpnm-inet}; EXITS_IP=${EXITS_IP:-172.31.0.50}
 if docker network inspect "$EXITS_NET" >/dev/null 2>&1; then
     docker network connect --ip "$EXITS_IP" --gw-priority -1 "$EXITS_NET" "$SRV"

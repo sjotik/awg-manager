@@ -1,5 +1,5 @@
 <script setup>
-// «?» с всплывающим пояснением: открывается наведением и нажатием (на телефоне — нажатием), Esc и клик мимо закрывают
+// "?" with a popover: opens on hover and tap (tap on phones); Esc and an outside click close it
 import { onUnmounted, ref } from 'vue'
 defineProps({ text: String, label: String })
 const open = ref(false)

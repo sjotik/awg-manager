@@ -10,10 +10,10 @@ Type=oneshot
 RemainAfterExit=yes
 @ENV@
 ExecStart=@QUICK@ up @ROOT@/etc/outbounds/%i.conf
-# маршрут в таблицу outbound'а для каскада (без каскада к ней не ведёт ни одно правило)
+# route in the outbound's table for the cascade (no rule points there without cascade)
 ExecStartPost=@ROOT@/bin/@PKG@ _outbound-up %i
 ExecStop=@QUICK@ down @ROOT@/etc/outbounds/%i.conf
-# ExecStop не выполняется, если упал ExecStartPost: интерфейс не должен остаться висеть
+# ExecStop does not run if ExecStartPost failed: the interface must not be left behind
 ExecStopPost=-/bin/sh -c 'ip link show %i >/dev/null 2>&1 && @QUICK@ down @ROOT@/etc/outbounds/%i.conf'
 
 [Install]

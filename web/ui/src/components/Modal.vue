@@ -1,5 +1,5 @@
 <script setup>
-// Окно по центру или выезжающая панель (drawer); Esc и клик по фону закрывают, фокус остаётся внутри
+// Centered modal or drawer; Esc and a backdrop click close it, focus stays inside
 import { onMounted, onUnmounted, ref } from 'vue'
 import Icon from './Icon.vue'
 

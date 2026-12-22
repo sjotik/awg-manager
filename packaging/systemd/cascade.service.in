@@ -1,8 +1,8 @@
 [Unit]
 Description=@TITLE@ cascade rules (@PKG@)
 Documentation=@HOMEPAGE@
-# Правила ставятся до сети и VPN: при включённом каскаде клиенты не выходят напрямую ни на миг.
-# После nftables.service: тот при старте очищает все правила; его перезапуск и reload — и наш тоже.
+# Rules go in before the network and the VPN, so with cascade on clients never go direct, not even briefly.
+# After nftables.service, which flushes all rules on start; its restart and reload trigger ours too.
 DefaultDependencies=no
 After=local-fs.target nftables.service
 PartOf=nftables.service
@@ -10,7 +10,7 @@ ReloadPropagatedFrom=nftables.service
 Before=network-pre.target shutdown.target
 Wants=network-pre.target
 Conflicts=shutdown.target
-# каскад включён или выключен, но есть клиенты, закреплённые за outbound'ами (файл ставит сам менеджер)
+# cascade on, or off with clients pinned to outbounds (the manager writes these files)
 ConditionPathExists=|@ROOT@/etc/cascade
 ConditionPathExists=|@ROOT@/etc/cascade-pinned
 
