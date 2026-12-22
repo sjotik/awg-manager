@@ -25,6 +25,8 @@ srv()  { docker exec -i vpnm-server bash -c "$1"; }
 installed() { docker exec vpnm-server dpkg-query -W -f='${Status}' "$PKG" 2>/dev/null | grep -q "install ok installed"; }
 export -f installed; export PKG     # installed вызывается и внутри bash -c в проверках
 install_pkg() { srv "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $DEB_IN >/dev/null 2>&1"; }
+PANEL=awg-manager-panel
+PANEL_IN="/repo/dist/$(basename "$(ls ../dist/${PANEL}_*_all.deb | sort -V | tail -n1)")"
 
 ./env.sh down; ./env.sh up "$BASE" || { echo "стенд не поднялся"; exit 1; }
 [[ -n "${KEEP:-}" ]] || trap './env.sh down' EXIT
@@ -68,11 +70,24 @@ check "от программы ничего не осталось (кэш Python
 install_pkg
 
 section "--purge"
+srv "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PANEL_IN >/dev/null 2>&1; $PKG web public --port 12345 -y >/dev/null 2>&1"
+check "перед удалением: панель и помощник работают" srv "systemctl is-active --quiet $PANEL-web && systemctl is-active --quiet $PANEL-helper.socket"
 out=$(srv "$PKG uninstall --purge -y" 2>&1); rc=$?
 eq "$rc" 0 "uninstall --purge -y"
 check "каталог $ROOT удалён" bash -c "! docker exec vpnm-server test -e $ROOT"
 check "копия в /root с ключами" srv "tar -tzf \$(ls /root/$PKG-backup-*.tar.gz | tail -n1) | grep -q '$PKG/clients/clients.csv'"
 check "пакет удалён полностью (без остатков конфигурации dpkg)" bash -c "! docker exec vpnm-server dpkg-query -W -f='\${Status}' $PKG 2>/dev/null | grep -q ."
+check "юнитов и отметок таймера сервиса не осталось" bash -c "! docker exec vpnm-server bash -c 'ls /etc/systemd/system /var/lib/systemd/timers | grep \"$PKG\" | grep -qv $PANEL'"
+check "вне /opt нет файлов пакета (кроме копии в /root)" bash -c "! docker exec vpnm-server bash -c 'find /etc /usr /var/lib /run -name \"*$PKG*\" 2>/dev/null | grep -v /var/lib/dpkg | grep -v $PANEL | grep -q .'"
+check "панель (отдельный пакет) работает и после удаления сервиса" srv "systemctl is-active --quiet $PANEL-web"
+
+section "удаление пакета панели"
+srv "apt-get purge -y -qq $PANEL >/dev/null 2>&1"
+check "панель: каталог /opt/$PANEL удалён" bash -c "! docker exec vpnm-server test -e /opt/$PANEL"
+check "панель: пользователь $PANEL-web удалён" bash -c "! docker exec vpnm-server id $PANEL-web >/dev/null 2>&1"
+check "панель: сокет и каталог помощника в /run удалены" bash -c "! docker exec vpnm-server bash -c 'ls -d /run/$PANEL-helper* 2>/dev/null | grep -q .'"
+check "панель: правило ufw для порта 12345 снято" bash -c "! docker exec vpnm-server ufw show added | grep -q 12345"
+check "панель: вне /opt нет её файлов" bash -c "! docker exec vpnm-server bash -c 'find /etc /usr /var/lib /run /lib/systemd -name \"*$PANEL*\" 2>/dev/null | grep -v /var/lib/dpkg | grep -q .'"
 
 printf '\n\033[1mИтого uninstall (%s, %s): %d прошло, %d не прошло\033[0m\n' "$PKG" "$BASE" "$PASS" "$FAIL"
 for f in "${FAILED[@]+"${FAILED[@]}"}"; do printf '  - %s\n' "$f"; done

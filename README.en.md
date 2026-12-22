@@ -37,7 +37,12 @@ sudo awg-manager setup
 sudo awg-manager setup --port 443 --subnet 10.8.0.0/24 --endpoint vpn.example.com --dns 1.1.1.1 -y
 ```
 
-`wg-manager` works the same way, only the command name differs.
+`wg-manager` works the same way, only the command name differs. Both services can run on one server: each has its own subnet, port and interface.
+
+The web panel is a separate package, `awg-manager-panel`, one per server for both services. Install in either order:
+
+- **service first**: at the end of `setup` you are asked "Web panel: no / local / from the internet" — if you choose the panel, its package of the same version is downloaded from the release and installed (signature and checksum are verified);
+- **panel first**: `sudo apt install ./awg-manager-panel_0.3.0_all.deb` — the installer asks where to open the panel (127.0.0.1 or the internet) and the port, enables it and prints the address; without a terminal — from the internet on port 12345. Then install and set up AmneziaWG, WireGuard or both in the panel (Server → Services). The signature, checksums and free disk space are checked before installing.
 
 ## Managing clients
 
@@ -53,6 +58,27 @@ awg-manager stats 2026-10                    # monthly traffic, --name for a sin
 
 Adding and removing clients does not drop other clients' connections. Run `awg-manager` without arguments to open the menu.
 
+## Web panel
+
+The same can be done in a browser: clients with QR codes, routes, the cascade and balancer, traffic, settings and backups. The panel is a separate package, `awg-manager-panel`; with both services installed you switch between them at the top of the side menu. Panel commands:
+
+```bash
+awg-manager-panel                      # status: mode, address, certificate fingerprint, services
+awg-manager-panel local                # 127.0.0.1 only; open it through an SSH tunnel
+awg-manager-panel public [--port N]    # from the internet, HTTPS only (default port 12345)
+awg-manager-panel login                # new login and password (the current one is not needed); --reset — set on the first visit
+awg-manager-panel allow add 192.0.2.10 # open the panel only from these addresses; allow clear lifts it
+awg-manager-panel off                  # turn it off
+awg-manager-panel install wg           # install the second service from the release (awg | wg); setup wg sets it up
+awg-manager-panel remove wg            # remove a service completely (purge): settings, clients, keys
+```
+
+`awg-manager web …` and `wg-manager web …` do the same: the command is passed to the panel, and if the panel is missing and being enabled, its package installs itself. Removing the panel (`apt purge awg-manager-panel`) does not touch the VPN.
+
+No login or password is generated: on the first visit the panel asks you to choose them (password of 6+ characters, entered twice). The address contains the secret path and the panel is invisible without it, so only someone who was shown the address can create the sign-in.
+
+The panel runs as a separate unprivileged user; actions are carried out by a root helper service. A walkthrough of every section with screenshots is in [docs/panel.en.md](docs/panel.en.md); the same help opens inside the panel (the book icon at the top).
+
 ## All commands
 
 | Command | What it does |
@@ -64,7 +90,8 @@ Adding and removing clients does not drop other clients' connections. Run `awg-m
 | `status` | service, port, clients, firewall, forwarding, traffic collection; for awg also the engine and kernel module |
 | `engine [kernel\|userspace\|build]` | awg only: show or switch what runs the VPN |
 | `outbound [list\|add\|remove]` | awg only: exit servers of the cascade |
-| `cascade [on\|off]` | awg only: turn the cascade on or off; without an argument, show its state |
+| `cascade [on\|off [--to direct\|OUTBOUND]]` | awg only: turn the cascade on or off; without an argument, show its state |
+| `route [NAME ...] [cascade\|direct\|OUTBOUND] [--fallback ...]` | awg only: client route — through the balancer, direct or through its own outbound |
 | `balancer [ping\|random\|roundrobin\|load]` | awg only: how the cascade picks an exit |
 | `start`, `stop`, `restart`, `reload` | VPN service |
 | `config list\|get\|set` | settings: language, traffic collection interval, history retention, DNS and keepalive for new clients, server address, cascade probe addresses |
@@ -72,7 +99,7 @@ Adding and removing clients does not drop other clients' connections. Run `awg-m
 | `collect` | take a traffic snapshot manually (normally done by a timer) |
 | `uninstall [--keep-data\|--purge]` | tear down the server and remove the package |
 
-Common options: `--lang ru|en`, `-y` (no questions; data is never deleted without asking), `--json` (machine-readable output), `-h`, `--version`.
+Common options: `--lang ru|en`, `-y` (no questions; data is never deleted without asking), `--json` (machine-readable output), `--check` (check a command without changing anything), `-h`, `--version`.
 
 Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not set up yet.
 
@@ -105,7 +132,7 @@ awg-manager outbound add de --conf de.conf
 awg-manager cascade on                       # from now on clients go out only through outbounds
 awg-manager outbound list                    # alive or dead, latency, share
 awg-manager balancer load                    # change the mode
-awg-manager cascade off                      # back to direct
+awg-manager cascade off --to direct          # back to direct
 ```
 
 An outbound needs a regular client config of the exit server. Keys, address, server and AmneziaWG parameters are taken from it; routes, DNS and `PostUp`-style commands are not, because the cascade manages routing itself. You can add up to 99 outbounds, mixing plain WireGuard and AmneziaWG. While the cascade is off, outbounds stay up but client traffic does not use them.
@@ -127,7 +154,31 @@ An open connection stays on its exit until it ends, even if the choice changes.
 - An exit dead for more than a minute is restarted (at most once every 5 minutes). This helps when the exit's domain now points to a new address or its tunnel has gone down.
 - After three successful checks in a row the exit is back in use.
 
-**No leaks.** While the cascade is on, clients never reach the internet directly, whatever fails: all outbounds dead, the check service crashed, rules flushed. Clients are left without internet, but this server's address is never exposed. Flushed rules are put back by the service. The cascade survives a reboot, a package upgrade (without dropping connections) and `backup` / `restore`.
+**Client route.** Every client has its own route:
+
+| Route | Where the client's new connections go |
+|---|---|
+| `cascade` | through the balancer (default) |
+| `direct` | straight from this server, bypassing the cascade |
+| an outbound name | always through that outbound |
+
+```bash
+awg-manager route                             # all clients: route, fallback, what is in effect now
+awg-manager route alice nl                    # pin to outbound nl
+awg-manager route alice nl --fallback cascade # if nl is dead, use the balancer
+awg-manager route bob carol direct            # several clients at once: all or nothing
+awg-manager route alice bob --fallback direct # change only the fallback, keep the route
+awg-manager add dave --route nl               # set the route when adding (no --route means cascade)
+```
+
+- The **fallback** (`--fallback`) is what to do when the client's outbound is dead: `blocked` (default: no internet, but this server's address is never exposed), `cascade` (through the other outbounds) or `direct` (straight from this server). Changing the outbound without `--fallback` keeps the previous fallback. While the cascade is off, the `cascade` fallback works as `blocked`. When the outbound is alive again, new connections go through it, while connections opened on the fallback stay where they are until they end.
+- An outbound with pinned clients cannot be removed: the command lists them, change their route first.
+- The names `cascade`, `direct` and `blocked` are reserved for outbounds. If such an outbound is left from an earlier version, it keeps working, but no client can be pinned to it: `outbound list` shows how to re-add it under another name.
+- **`cascade off`** turns the balancer off. Clients with the `cascade` route need a new place: `cascade off --to direct` or `--to OUTBOUND_NAME` (in a terminal the command asks). Their route changes permanently. Clients pinned to outbounds keep going through them, and their rules and outbound checks stay; if there are none, the cascade is removed completely.
+- **`cascade on`** only turns the balancer on; it does not change any client's route.
+- `--check` (like `nginx -t`) checks the command and the resulting rules (`nft -c`) without changing anything: `awg-manager route alice nl --check`. It works with `route`, `add`, `remove`, `rename`, `outbound add|remove`, `cascade on|off`, `balancer`, `config set`. The commands themselves apply the rules in one transaction first and write files only after that: if something fails, everything stays as it was.
+
+**No leaks.** While the cascade is on, clients (except those given the `direct` route or fallback) never reach the internet directly, whatever fails: all outbounds dead, the check service crashed, rules flushed. Clients are left without internet, but this server's address is never exposed. Flushed rules are put back by the service. The cascade survives a reboot, a package upgrade (without dropping connections) and `backup` / `restore`.
 
 **MTU** of the tunnel to an exit is 1360: the path to an exit server can be narrower than usual, and large packets would be lost silently. If the outbound config has an `MTU` line, that value is used. TCP segment size is adjusted to the MTU in both directions.
 
@@ -161,11 +212,14 @@ data/     traffic history (SQLite)
 backup/   backups
 ```
 
-Outside `/opt` there is only the `/usr/bin/awg-manager` link, systemd units (`awg-manager@awg0.service`, the traffic collection timer; for the cascade `awg-manager-cascade`, `awg-manager-balancer` and `awg-manager-outbound@obN`) and firewall rules. While the cascade is on, there are also the `awgm-cascade` nftables table and `ip rule` routing rules.
+The panel lives in `/opt/awg-manager-panel` (settings, login, certificate, interface); its units are `awg-manager-panel-web.service` and `awg-manager-panel-helper.socket`.
+
+Outside `/opt` there is only the `/usr/bin/awg-manager` link, systemd units (`awg-manager@awg0.service`, the traffic collection timer; for the cascade `awg-manager-cascade`, `awg-manager-balancer` and `awg-manager-outbound@obN`) and firewall rules. While the cascade is on or some clients are pinned to outbounds, there are also the `awgm-cascade` nftables table and `ip rule` routing rules.
 
 ## Upgrade and removal
 
 - **Upgrading the package** does not stop the VPN. The data format is migrated automatically when needed.
+- **Updating from the panel or the terminal**: `awg-manager update check` tells whether a new release exists, `awg-manager update install` downloads and installs it. Everything installed from the project (services and panel) is updated to one version. The package is installed only if the `SHA256SUMS` signature by the author's key (the public key ships in the package) and the checksum match. Checks run only on command; there is no automatic updating.
 - **`apt remove`** removes the service and firewall rules; data in `/opt` is kept, so reinstalling brings the server back as it was.
 - **`apt purge`** first saves an archive to `/root/awg-manager-backup-DATE.tar.gz`, then deletes everything.
 - Packages used to build the kernel module (`dkms`, headers, compiler) stay installed; `status` and the removal message show how to remove them.
@@ -176,11 +230,21 @@ Requires Docker. AmneziaWG versions are pinned in `build/binaries.sh` and `build
 
 ```bash
 build/build.sh              # all packages into dist/
-build/build.sh awg amd64    # a single package
+build/build.sh awg amd64    # a single package (wg | awg ARCH | panel)
 ```
 
 - `amneziawg-go` is built statically (Go, `CGO_ENABLED=0`) and `awg` statically with musl, so the same binaries run on every supported system.
 - Only the kernel module sources go into the package; the module itself is built on the server.
+
+### Release signing
+
+`update install` installs only releases signed with `SHA256SUMS.asc`. The key is a piece of text (keep it in a password manager together with its password); nothing stays on disk, gpg runs in a temporary container.
+
+```bash
+build/release-key.sh          # once: asks for a password, prints the key text; the public part goes to packaging/release-key.gpg
+build/release-sign.sh v0.3.0  # after the release is published: asks for the key text and password, signs, uploads the .asc
+build/release-sign.sh v0.3.0 "$KEY" "$PASSWORD"   # the same without questions: key and password as arguments
+```
 
 ### Kernel module patch
 

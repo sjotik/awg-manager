@@ -279,6 +279,13 @@ out=$(M list --json); rc=$?
 eq "$rc" 0 "list --json"
 eq "$(jget 'd["schema"], len(d["clients"]), d["server"]["port"]' <<< "$out")" "(1, 2, 51888)" "list --json: схема, клиенты, порт"
 check "list --json без ключей" bash -c "! grep -qiE 'private|PrivateKey|privatekey' <<< \"\$1\"" _ "$out"
+if [[ $PROTO == wg ]]; then      # маршрут клиента — только у awg-manager
+    eq "$(jget 'any("route" in c for c in d["clients"])' <<< "$out")" False "wg: в list --json нет маршрута"
+    eq "$(M route >/dev/null 2>&1; echo $?)" 2 "wg: команды route нет (код 2)"
+    eq "$(M add rr --route direct >/dev/null 2>&1; echo $?)" 2 "wg: add --route не принимается (код 2)"
+else
+    eq "$(jget 'sorted({c["route"]["mode"] for c in d["clients"]})' <<< "$out")" "['cascade']" "awg: маршрут в list --json, по умолчанию cascade"
+fi
 out=$(M show alice --json)
 eq "$(jget 'd["client"]["name"], d["private_key"][:0] == "" and len(d["private_key"]) == 44' <<< "$out")" "('alice', True)" "show --json: явное поле private_key"
 out=$(rep 2026-10 UTC ru --json)

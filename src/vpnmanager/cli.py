@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from . import (JSON_SCHEMA, __version__, balancer, cascade, clients, engine, firewall, i18n, importer, kmod, manage,
-               obstate, outbound, setup as setup_mod, system, traffic, ui)
+               obstate, outbound, route, setup as setup_mod, system, traffic, ui)
 from .i18n import t
 from .proto import PROTOS
 from .store import Ctx
@@ -21,6 +21,7 @@ def _common_args(sub_level):
     common.add_argument("--lang", choices=["ru", "en"], **d)
     common.add_argument("-y", "--yes", action="store_true", **d)
     common.add_argument("-h", "--help", action="store_true", **d)
+    common.add_argument("--check", action="store_true", **d)
     return common
 
 
@@ -39,6 +40,8 @@ def build_parser(proto):
     s.add_argument("--qr", choices=["yes", "no"])
     s.add_argument("--keepalive", type=int)
     s.add_argument("--force", action="store_true")
+    s.add_argument("--web", choices=["off", "local", "public"])
+    s.add_argument("--web-port")
     s.add_argument("--engine", choices=["kernel", "userspace", "build"] if proto.bundled_bins else [])
 
     if proto.bundled_bins:
@@ -47,11 +50,16 @@ def build_parser(proto):
 
     if proto.cascade:
         ob = sub.add_parser("outbound", parents=[common], add_help=False)
-        ob.add_argument("action", nargs="?", choices=["add", "remove", "list"], default="list")
+        ob.add_argument("action", nargs="?", choices=["add", "remove", "list", "geo", "rename"], default="list")
         ob.add_argument("name", nargs="?")
+        ob.add_argument("arg2", nargs="?")       # geo: код страны; rename: новое имя
         ob.add_argument("--conf")
         cs = sub.add_parser("cascade", parents=[common], add_help=False)
         cs.add_argument("state", nargs="?", choices=["on", "off"])
+        cs.add_argument("--to")
+        rt = sub.add_parser("route", parents=[common], add_help=False)
+        rt.add_argument("args", nargs="*")
+        rt.add_argument("--fallback", choices=list(route.FALLBACKS))
         bl = sub.add_parser("balancer", parents=[common], add_help=False)
         bl.add_argument("mode", nargs="?", choices=list(obstate.MODES))
         sub.add_parser("_balancer", parents=[common], add_help=False)
@@ -63,6 +71,9 @@ def build_parser(proto):
     a.add_argument("--ip")
     a.add_argument("--dns")
     a.add_argument("--keepalive", type=int)
+    if proto.cascade:
+        a.add_argument("--route")
+        a.add_argument("--fallback", choices=list(route.FALLBACKS))
 
     r = sub.add_parser("remove", aliases=["rm", "del"], parents=[common], add_help=False)
     r.add_argument("name", nargs="?")
@@ -110,8 +121,26 @@ def build_parser(proto):
 
     rs = sub.add_parser("restore", parents=[common], add_help=False)
     rs.add_argument("file")
+    rs.add_argument("--trust", action="store_true")
 
-    for name in ("restart", "start", "stop", "reload", "help", "status", "_postinst", "_prerm", "_cascade-boot"):
+    wb = sub.add_parser("web", parents=[common], add_help=False)      # веб-панель
+    wb.add_argument("action", nargs="?", choices=["status", "off", "local", "public", "login", "path", "renew",
+                                                  "allow", "confirm", "rollback"])
+    wb.add_argument("args", nargs="*")                # allow: add|remove|set|clear и адреса
+    wb.add_argument("--trial")
+    wb.add_argument("--reset", action="store_true")                        # пробная смена из панели: секунд до отката
+    wb.add_argument("--port")
+    wb.add_argument("--cert")
+    wb.add_argument("--key")
+    wb.add_argument("--host", action="append")
+    wb.add_argument("--user")
+
+    up = sub.add_parser("update", parents=[common], add_help=False)   # новая версия из релизов проекта
+    up.add_argument("action", nargs="?", choices=["status", "check", "install", "apply"])
+    up.add_argument("files", nargs="*")               # apply: проверенные пакеты (служба <пакет>-update)
+
+    for name in ("restart", "start", "stop", "reload", "help", "status", "_postinst", "_prerm", "_cascade-boot",
+                 "_snapshot"):
         sub.add_parser(name, parents=[common], add_help=False)
     return ap
 
@@ -123,9 +152,11 @@ def resolve_lang(ctx, a):
 
 def help_text(ctx):
     awg = ctx.proto.bundled_bins
+    cas = ctx.proto.cascade
     return (t("help").replace("{prog}", ctx.prog).replace("{engine}", t("help_engine") if awg else "")
             .replace("{engine_cmd}", t("help_engine_cmd") if awg else "")
-            .replace("{outbound}", t("help_outbound") + t("help_cascade") + t("help_balancer") if ctx.proto.cascade else ""))
+            .replace("{add_route}", t("help_add_route") if cas else "")
+            .replace("{outbound}", t("help_outbound") + t("help_cascade") + t("help_balancer") + t("help_route") if cas else ""))
 
 
 # ---------- служба ----------
@@ -194,10 +225,11 @@ def pkg_prerm(ctx):
     """Удаление пакета (не обновление): остановить службу и таймер, снять правила ufw. Данные остаются."""
     system.systemctl("disable", "--now", ctx.proto.collect_timer, check=False)
     system.systemctl("disable", "--now", ctx.unit, check=False)
-    if cascade.enabled(ctx):                    # наблюдатель — до outbound'ов: не чинить то, что снимаем
+    had_cascade = cascade.active(ctx)
+    if had_cascade:                             # наблюдатель — до outbound'ов: не чинить то, что снимаем
         cascade.stop_units(ctx)
     outbound.stop_all(ctx)
-    if cascade.enabled(ctx):                    # VPN уже остановлен; файл включённости остаётся в данных
+    if had_cascade:                             # VPN уже остановлен; файлы включённости остаются в данных
         try:
             cascade.teardown(ctx)
         except (Fail, OSError):
@@ -351,6 +383,8 @@ def dispatch(ctx, a):
         raise Fail("need_root")
     if getattr(a, "keepalive", None) is not None and not 0 <= a.keepalive <= 65535:
         raise Fail("bad_args", "--keepalive 0..65535", code=EXIT_USAGE)
+    if getattr(a, "check", False) and not _checkable(cmd, a):
+        raise Fail("check_unsupported", cmd or "—", CHECK_COMMANDS, code=EXIT_USAGE)
     if cmd is None:
         if ui.json_mode():
             raise Fail("json_menu", code=EXIT_USAGE)
@@ -365,18 +399,33 @@ def dispatch(ctx, a):
     if cmd == "outbound":
         return outbound_cmd(ctx, a)
     if cmd == "cascade":
+        if a.to is not None and a.state != "off":
+            raise Fail("bad_args", "cascade off --to direct|OUTBOUND", code=EXIT_USAGE)
         if a.state is None:
             cascade.show(ctx)
         else:
             with Lock(ctx.lock_path):
-                cascade.turn(ctx, a.state == "on")
+                cascade.turn(ctx, a.state == "on", a.to)
         return EXIT_OK
+    if cmd == "route":
+        return route_cmd(ctx, a)
     if cmd == "balancer":
         if a.mode is None:
             balancer.show(ctx)
         else:
             with Lock(ctx.lock_path):
                 balancer.set_mode(ctx, a.mode)
+        return EXIT_OK
+    if cmd == "_snapshot":                      # состояние одним JSON для веб-панели
+        from . import snapshot
+        snapshot.snapshot(ctx)
+        return EXIT_OK
+    if cmd == "update":                         # без Lock: apt и postinst нового пакета идут параллельно
+        from . import update
+        return update.command(ctx, a) or EXIT_OK
+    if cmd == "web":                            # панель — отдельный пакет: команда уходит ей
+        from . import panelsetup
+        return panelsetup.command(ctx, a) or EXIT_OK
         return EXIT_OK
     if cmd == "_balancer":                      # служба наблюдателя
         balancer.serve(ctx)
@@ -390,13 +439,15 @@ def dispatch(ctx, a):
     if cmd == "add":
         with Lock(ctx.lock_path):
             try:
-                clients.add(ctx, a.name, ip=a.ip, dns=a.dns, keepalive=a.keepalive)
+                clients.add(ctx, a.name, ip=a.ip, dns=a.dns, keepalive=a.keepalive,
+                            route_value=getattr(a, "route", None), fallback=getattr(a, "fallback", None))
             except Back:
                 pass
         return EXIT_OK
     if cmd == "remove":
         if a.name:
-            if not ui.yes_mode() and ui.interactive() and not ui.ask_yes_no(t("q_confirm_remove", a.name), False):
+            if not ui.yes_mode() and not ui.check_mode() and ui.interactive() and \
+                    not ui.ask_yes_no(t("q_confirm_remove", a.name), False):
                 ui.say("cancelled")
                 return EXIT_OK
             with Lock(ctx.lock_path):
@@ -471,7 +522,7 @@ def dispatch(ctx, a):
         return EXIT_OK
     if cmd == "restore":
         with Lock(ctx.lock_path):
-            manage.restore(ctx, a.file)
+            manage.restore(ctx, a.file, a.trust)
         return EXIT_OK
     if cmd == "_postinst":                      # из postinst пакета: данные найдены — поднять всё обратно
         return pkg_postinst(ctx)
@@ -485,34 +536,94 @@ def dispatch(ctx, a):
 
 
 def outbound_cmd(ctx, a):
-    if a.conf and a.action != "add" or a.name and a.action == "list":
-        raise Fail("bad_args", "outbound [list] | add NAME --conf FILE | remove NAME", code=EXIT_USAGE)
+    if a.conf and a.action != "add" or a.name and a.action == "list" or a.arg2 and a.action not in ("geo", "rename"):
+        raise Fail("bad_args", "outbound [list] | add NAME --conf FILE | remove NAME | rename NAME NEW | geo NAME CC|auto",
+                   code=EXIT_USAGE)
+    if a.action == "geo":
+        if not a.name or not a.arg2:
+            raise Fail("bad_args", "outbound geo NAME CC|auto", code=EXIT_USAGE)
+        with Lock(ctx.lock_path):
+            outbound.set_country(ctx, a.name, a.arg2)
+        return EXIT_OK
+    if a.action == "rename":
+        if not a.name or not a.arg2:
+            raise Fail("bad_args", "outbound rename NAME NEW", code=EXIT_USAGE)
+        def stage_rn(rows, clients):
+            return cascade.stage(ctx, check=ui.check_mode(), rows=rows, clients=clients) if cascade.active(ctx) else "skipped"
+        with Lock(ctx.lock_path):
+            outbound.rename(ctx, a.name, a.arg2, stage=stage_rn)
+            if not ui.check_mode():
+                cascade.sync(ctx, rebuild=False)
+        return EXIT_OK
     if a.action == "list":
         outbound.list_(ctx)
         return EXIT_OK
     if not a.name:
         raise Fail("bad_args", f"outbound {a.action} NAME" + (" --conf FILE" if a.action == "add" else ""), code=EXIT_USAGE)
+    def stage(rows):                            # правила каскада с будущим реестром — до записи файлов
+        return cascade.stage(ctx, check=ui.check_mode(), rows=rows) if cascade.active(ctx) else "skipped"
+
     if a.action == "add":
         if not a.conf:
             raise Fail("bad_args", "outbound add NAME --conf FILE", code=EXIT_USAGE)
         with Lock(ctx.lock_path):
-            outbound.add(ctx, a.name, a.conf, on_saved=lambda: cascade.sync(ctx))   # сразу в выборе каскада
+            outbound.add(ctx, a.name, a.conf, on_saved=lambda: cascade.sync(ctx), stage=stage)   # сразу в выборе каскада
         return EXIT_OK
-    if not ui.yes_mode() and ui.interactive() and not ui.ask_yes_no(t("ob_q_remove", a.name), False):
+    if not ui.yes_mode() and not ui.check_mode() and ui.interactive() and \
+            not ui.ask_yes_no(t("ob_q_remove", a.name), False):
         ui.say("cancelled")
         return EXIT_OK
     with Lock(ctx.lock_path):
         n = next((int(r["id"]) for r in outbound.rows(ctx) if r["name"] == a.name), None)
-        outbound.remove(ctx, a.name)
-        if cascade.enabled(ctx):
+        outbound.remove(ctx, a.name, stage=stage)
+        if ui.check_mode():
+            return EXIT_OK
+        if cascade.active(ctx):
             cascade.sync(ctx)
             cascade.forget(n)
-            if not outbound.rows(ctx):
-                ui.warn("cascade_all_removed", ctx.prog)
     return EXIT_OK
 
 
+def route_cmd(ctx, a):
+    """route — все клиенты; route ИМЯ — один; route ИМЯ [ИМЯ ...] MODE [--fallback X] — установить (последний
+    аргумент — маршрут); route ИМЯ --fallback X — только резерв."""
+    args = a.args
+    if not args or (len(args) == 1 and not a.fallback):
+        if a.fallback:
+            raise Fail("bad_args", "route NAME [NAME ...] [cascade|direct|OUTBOUND] [--fallback blocked|cascade|direct]",
+                       code=EXIT_USAGE)
+        cascade.route_show(ctx, args[0] if args else None)
+        return EXIT_OK
+    names, value = (args, None) if len(args) == 1 else (args[:-1], args[-1])
+    if value is not None and a.fallback:
+        # route A B --fallback X: если последний аргумент — клиент, а не маршрут, меняется только резерв у всех
+        clients = {c["name"] for c in ctx.clients()}
+        is_route = value in route.RESERVED or value in {r["name"] for r in outbound.rows(ctx)}
+        if value in clients and is_route:
+            raise Fail("route_client_ambiguous", value, code=EXIT_USAGE)
+        if value in clients:
+            names, value = args, None
+    with Lock(ctx.lock_path):
+        cascade.route_set(ctx, names, value, a.fallback)
+    return EXIT_OK
+
+
+# команды с --check: проверка аргументов и будущих правил nft без изменений
+CHECK_COMMANDS = "add, remove, rename, route, outbound add|remove, cascade on|off, balancer MODE, config set"
+
+
+def _checkable(cmd, a) -> bool:
+    if cmd in ("add", "rename"):
+        return cmd != "add" or bool(a.name)
+    return ((cmd == "remove" and bool(a.name)) or (cmd == "route" and (len(a.args) >= 2 or bool(a.fallback)))
+            or (cmd == "outbound" and a.action in ("add", "remove", "rename", "geo")) or (cmd == "cascade" and a.state is not None)
+            or (cmd == "balancer" and a.mode is not None) or (cmd == "config" and a.action == "set"))
+
+
 def main(proto_name: str, argv=None) -> int:
+    if proto_name == "panel":                   # отдельный пакет веб-панели — своя программа
+        from . import panelcli
+        return panelcli.main(argv)
     proto = PROTOS[proto_name]
     ctx = Ctx(proto)
     i18n.set_lang(read_kv(ctx.config_path).get("lang") or i18n.detect_default())
@@ -522,7 +633,7 @@ def main(proto_name: str, argv=None) -> int:
     except SystemExit as e:
         return EXIT_USAGE if e.code else EXIT_OK
     resolve_lang(ctx, a)
-    ui.set_mode(json_mode=a.json, yes=a.yes)
+    ui.set_mode(json_mode=a.json, yes=a.yes, check=a.check)
     try:
         return dispatch(ctx, a)
     except Quit:
@@ -530,7 +641,7 @@ def main(proto_name: str, argv=None) -> int:
     except Fail as e:
         msg = t(e.key, *e.args_)
         if a.json:
-            print(system.json_dumps({"schema": JSON_SCHEMA, "error": e.key, "message": msg}), file=sys.stderr)
+            print(system.json_dumps({"schema": JSON_SCHEMA, "error": e.key, "message": msg, **e.extra}), file=sys.stderr)
         else:
             print(t("error", msg), file=sys.stderr)
         return e.code

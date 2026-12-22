@@ -1,8 +1,9 @@
 #!/bin/bash
 #
 # Сборка пакетов .deb в dist/.
-#   build/build.sh                 все пакеты: wg-manager (all), awg-manager (amd64, arm64)
-#   build/build.sh awg amd64       один пакет
+#   build/build.sh                 все пакеты: wg-manager (all), awg-manager (amd64, arm64), awg-manager-panel (all)
+#   build/build.sh awg amd64       один пакет (wg | awg ARCH | panel)
+# Веб-панель — отдельный пакет awg-manager-panel: одна на сервер, управляет обоими сервисами.
 # Бинарники AmneziaWG берутся из build/out/awg-ARCH (если нет — собираются build/binaries.sh),
 # исходники модуля ядра — из build/out/kmod-src (build/kmod-src.sh).
 set -euo pipefail
@@ -12,6 +13,16 @@ VERSION="$(python3 -c 'import sys; sys.path.insert(0,"src"); import vpnmanager; 
 MAINTAINER="${MAINTAINER:-vpn-managers maintainers <noreply@example.invalid>}"
 HOMEPAGE="${HOMEPAGE:-https://github.com/sjotik/awg-manager}"
 mkdir -p dist
+
+# Интерфейс веб-панели (Vue): собирается в контейнере с node — на машине сборки node не нужен.
+# Готовые файлы — web/ui/dist, в пакете панели — /opt/awg-manager-panel/web.
+build_ui() {
+    [[ -n "${UI_BUILT:-}" ]] && return
+    docker run --rm -v "$ROOT/web/ui:/ui" -v "$ROOT/docs:/docs:ro" -e DOCS_DIR=/docs -w /ui node:22-bookworm-slim \
+        sh -c 'npm ci --no-audit --no-fund --loglevel=error >/dev/null && npx vite build >/dev/null' \
+        || { echo "не собран интерфейс панели" >&2; exit 1; }
+    UI_BUILT=1
+}
 
 build_one() {
     local proto="$1" arch="$2"
@@ -24,6 +35,11 @@ Environment=WG_QUICK_USERSPACE_IMPLEMENTATION=/opt/$pkg/bin/amneziawg-go-run
 Environment=WG_SUDO=1"
         [[ -x build/out/awg-$arch/awg ]] || build/binaries.sh "$arch"
         [[ -f build/out/kmod-src/dkms.conf ]] || build/kmod-src.sh
+    elif [[ "$proto" == panel ]]; then
+        pkg=awg-manager-panel; title=VPN; iface=""; quick=""
+        depends="python3 (>= 3.10), iproute2, qrencode"         # QR клиентов в панели
+        env=""
+        [[ -s build/out/flags/de.png ]] || build/flags.sh
     else
         title=WireGuard; iface=wg0; quick=/usr/bin/wg-quick
         depends="python3 (>= 3.10), wireguard-tools, iproute2, nftables, procps"
@@ -59,9 +75,26 @@ for line in sys.stdin:
         continue
     sys.stdout.write(line)' > "$stage/lib/systemd/system/$2.service"
     }
-    unit manager@ "$pkg@"
-    subst packaging/systemd/collect.service.in > "$stage/lib/systemd/system/$pkg-collect.service"
-    subst packaging/systemd/collect.timer.in > "$stage/lib/systemd/system/$pkg-collect.timer"
+    if [[ "$proto" == panel ]]; then
+        # веб-панель: интерфейс, флаги стран outbound'ов (PNG 48×36, flag-icons, MIT), служба без прав
+        # и помощник от root по сокету
+        build_ui
+        mkdir -p "$opt/web" && cp -R web/ui/dist/. "$opt/web/"
+        mkdir -p "$opt/web/flags" && install -m 644 build/out/flags/*.png build/out/flags/LICENSE "$opt/web/flags/"
+        find "$opt/web" -type d -exec chmod 755 {} + && find "$opt/web" -type f -exec chmod 644 {} +
+        subst packaging/systemd/web.service.in > "$stage/lib/systemd/system/$pkg-web.service"
+        subst packaging/systemd/helper.socket.in > "$stage/lib/systemd/system/$pkg-helper.socket"
+        subst packaging/systemd/helper@.service.in > "$stage/lib/systemd/system/$pkg-helper@.service"
+    else
+        unit manager@ "$pkg@"
+        subst packaging/systemd/collect.service.in > "$stage/lib/systemd/system/$pkg-collect.service"
+        subst packaging/systemd/collect.timer.in > "$stage/lib/systemd/system/$pkg-collect.timer"
+    fi
+
+    # открытый ключ подписи релизов: update install проверяет им SHA256SUMS.asc (build/release-key.sh)
+    if [[ -s "${RELEASE_KEY_FILE:-packaging/release-key.gpg}" ]]; then
+        mkdir -p "$opt/share" && install -m 644 "${RELEASE_KEY_FILE:-packaging/release-key.gpg}" "$opt/share/release-key.gpg"
+    fi
 
     if [[ "$proto" == awg ]]; then
         install -m 755 "build/out/awg-$arch/amneziawg-go" "build/out/awg-$arch/awg" "build/out/awg-$arch/awg-quick" \
@@ -75,10 +108,12 @@ for line in sys.stdin:
         unit balancer "$pkg-balancer"      # наблюдатель каскада: пробы, выбор outbound'а
     fi
 
-    subst packaging/debian/control.in > "$stage/DEBIAN/control"
+    local deb_dir=packaging/debian
+    [[ "$proto" == panel ]] && deb_dir=packaging/debian-panel
+    subst "$deb_dir/control.in" > "$stage/DEBIAN/control"
     echo "Installed-Size: $(du -sk "$stage" | cut -f1)" >> "$stage/DEBIAN/control"
     for s in postinst prerm postrm; do
-        subst "packaging/debian/$s" > "$stage/DEBIAN/$s"
+        subst "$deb_dir/$s" > "$stage/DEBIAN/$s"
         chmod 755 "$stage/DEBIAN/$s"
     done
 
@@ -91,8 +126,9 @@ for line in sys.stdin:
 }
 
 case "${1:-all}" in
-    all) build_one wg all; build_one awg amd64; build_one awg arm64 ;;
-    wg)  build_one wg all ;;
-    awg) build_one awg "${2:-amd64}" ;;
-    *)   echo "usage: $0 [all | wg | awg amd64|arm64]"; exit 2 ;;
+    all)   build_one wg all; build_one awg amd64; build_one awg arm64; build_one panel all ;;
+    wg)    build_one wg all ;;
+    awg)   build_one awg "${2:-amd64}" ;;
+    panel) build_one panel all ;;
+    *)     echo "usage: $0 [all | wg | awg amd64|arm64 | panel]"; exit 2 ;;
 esac

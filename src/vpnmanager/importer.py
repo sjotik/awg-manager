@@ -16,6 +16,7 @@ from . import cascade, conf, i18n, netutil, system, ui
 from .i18n import t
 from .setup import OBF_KEYS, OBF_KEYS_2
 from .util import Fail, atomic_write, read_kv, run, run_ok, write_kv, write_tar
+from . import limits
 
 
 def import_path(ctx):
@@ -182,7 +183,7 @@ def do_import(ctx, conf_path=None, names_file=None):
     ctx.save_server(s)
     cfg = ctx.config()
     cfg.update({"lang": i18n.lang(), "qr": "yes",
-                "default_dns": ",".join(netutil.parse_dns(iface.get("DNS", "")) or ["1.1.1.1"])})
+                "default_dns": ",".join(netutil.parse_dns(iface.get("DNS", "")) or [limits.DEFAULT_DNS])})
     ctx.save_config(cfg)
     ctx.save_clients(rows)
     ctx.write_format_version()
@@ -227,7 +228,7 @@ def rollback(ctx, quiet=False):
     system.systemctl("disable", "--now", p.collect_timer, check=False)
     system.systemctl("disable", "--now", ctx.unit, check=False)
     system.systemctl("reset-failed", ctx.unit, check=False)
-    if cascade.enabled(ctx):                    # после отката менеджер не настроен: его каскад не нужен
+    if cascade.active(ctx):                     # после отката менеджер не настроен: его каскад не нужен
         cascade.stop_units(ctx)
         cascade.teardown(ctx)
     if info.get("legacy_enabled") == "yes":

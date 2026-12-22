@@ -8,11 +8,11 @@ import tempfile
 import time
 from datetime import date, datetime, timezone
 
-from . import __version__, balancer, cascade, conf, engine, firewall, i18n, kmod, netutil, outbound, system, traffic, ui
+from . import __version__, balancer, cascade, conf, engine, firewall, i18n, kmod, netutil, obstate, outbound, system, traffic, ui
 from .clients import client_conf_text, public_view, valid_name
 from .i18n import t
 from .setup import backup as setup_backup
-from .util import Fail, atomic_write, read_kv, run
+from .util import Fail, atomic_write, run
 
 # ---------- config ----------
 CONFIG_KEYS = ["lang", "qr", "default_dns", "keepalive", "endpoint", "collect_interval", "history_days"]
@@ -40,7 +40,7 @@ def _check_value(key, value):
         return value.strip() if sec >= 300 else None
     if key == "history_days":
         return value if value.isdigit() else None
-    if key == "probe_targets":                  # адреса проб outbound'ов: 1–4 IPv4, не адреса этого сервера
+    if key == "probe_targets":                  # адреса проб: 1–4 IPv4 или имени хоста, не адреса этого сервера
         d = balancer.parse_targets(value, balancer.local_addresses())
         return ",".join(d) if d else None
     return None
@@ -76,6 +76,9 @@ def config_cmd(ctx, action, key=None, value=None):
     v = _check_value(key, value or "")
     if v is None:
         raise Fail("config_bad_value", key, value, t("cfg_" + key), code=2)
+    if ui.check_mode():                         # настройки правил nft не меняют: проверяются текущие
+        ui.check_report(cascade.stage(ctx, check=True) if cascade.active(ctx) else "skipped")
+        return
     if key == "endpoint":
         s = ctx.server()
         s["endpoint"] = v
@@ -86,6 +89,8 @@ def config_cmd(ctx, action, key=None, value=None):
         ctx.save_config(c)
         if key == "lang":
             i18n.set_lang(v)
+        if key == "probe_targets":              # новые адреса проб — наблюдатель проверяет outbound'ы сразу
+            system.systemctl("kill", "--signal=USR1", obstate.unit(ctx), check=False)
     if ui.json_mode():
         ui.emit_json({"ok": True, key: v})
     else:
@@ -102,6 +107,9 @@ def rename(ctx, old, new):
         raise Fail("bad_nick", new, code=2)
     if ctx.find(new):
         raise Fail("nick_taken", new)
+    if ui.check_mode():                         # маршрут едет вместе со строкой клиента, адреса не меняются
+        ui.check_report(cascade.stage(ctx, check=True) if cascade.active(ctx) else "skipped")
+        return
     atomic_write(ctx.conf_path, conf.rename_peer(open(ctx.conf_path).read(), c["publickey"], new))
     rows = ctx.clients()
     for r in rows:
@@ -332,37 +340,33 @@ def backup(ctx, path=None) -> str:
     return path
 
 
-def restore(ctx, path):
+def restore(ctx, path, trust=False):
+    """Восстановление из копии. Архив — данные: конфиги проверяются и пересобираются (restorecheck), чужие
+    команды в конфиге сервера — только с trust (restore --trust из терминала, после предупреждения)."""
+    from . import restorecheck
     if not os.path.isfile(path):
         raise Fail("restore_no_file", path, code=2)
     p = ctx.proto
-    tmp = tempfile.mkdtemp()
+    ctx.ensure_dirs()
+    tmp = tempfile.mkdtemp(dir=ctx.root)        # на диске, а не в /tmp (tmpfs): распаковка ограничена, но крупна
     try:
         try:
-            with tarfile.open(path, "r:gz") as tf:
-                for m in tf.getmembers():       # только обычные файлы и каталоги внутри архива
-                    if m.name.startswith("/") or ".." in m.name.split("/") or not (m.isfile() or m.isdir()):
-                        raise Fail("restore_bad_archive", path)
-                if hasattr(tarfile, "data_filter"):
-                    tf.extractall(tmp, filter="data")
-                else:
-                    tf.extractall(tmp)
-        except (tarfile.TarError, OSError):
+            restorecheck.extract(path, tmp)
+        except (tarfile.TarError, OSError, EOFError):
             raise Fail("restore_bad_archive", path) from None
         # всё проверяем до того, как трогать текущую установку
-        arch = read_kv(os.path.join(tmp, "etc", "server"))
-        arch_iface = arch.get("iface") or p.iface
-        if not (arch.get("public_key") and arch.get("port") and re.fullmatch(r"[A-Za-z0-9_=+.-]{1,15}", arch_iface)
-                and os.path.isfile(os.path.join(tmp, "etc", arch_iface + ".conf"))):
-            raise Fail("restore_bad_archive", path)
+        foreign = restorecheck.sanitize(ctx, tmp, path, trust)
+        if foreign:
+            ui.warn("restore_hooks_trusted", "\n  ".join(x[:200] for x in foreign))
         old_server = ctx.server() if ctx.configured() else {}
         if ctx.configured():
             ui.say("backup_saved", setup_backup(ctx, "restore"))
         system.systemctl("disable", "--now", ctx.unit, check=False)
-        if cascade.enabled(ctx):
+        had_cascade = cascade.active(ctx)
+        if had_cascade:
             cascade.stop_units(ctx)             # наблюдатель не должен читать etc во время замены
         outbound.stop_all(ctx)                  # пока конфиги на месте: после замены etc их не снять
-        if cascade.enabled(ctx):
+        if had_cascade:
             cascade.teardown(ctx)               # правила по прежним данным: интерфейс, outbound'ы
         if old_server and system.manages_firewall(old_server):
             firewall.drop(ctx, old_server.get("port"), old_server.get("wan_iface"))

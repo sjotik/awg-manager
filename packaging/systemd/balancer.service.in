@@ -2,7 +2,9 @@
 Description=@TITLE@ cascade balancer (@PKG@)
 Documentation=@HOMEPAGE@
 After=@PKG@-cascade.service
-ConditionPathExists=@ROOT@/etc/cascade
+# каскад включён или выключен, но есть клиенты, закреплённые за outbound'ами (файл ставит сам менеджер)
+ConditionPathExists=|@ROOT@/etc/cascade
+ConditionPathExists=|@ROOT@/etc/cascade-pinned
 
 [Service]
 Type=simple

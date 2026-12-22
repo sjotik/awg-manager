@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+case "$1" in
+    configure)
+        /opt/@PKG@/bin/@PKG@ _postinst || true
+        ;;
+esac
+exit 0

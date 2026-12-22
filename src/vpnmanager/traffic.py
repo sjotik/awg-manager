@@ -148,6 +148,19 @@ def usage(conn, month):
     return out
 
 
+def live(conn, peers):
+    """Прирост живых счётчиков с последнего снимка: {ключ: (rx, tx)}. Пир без снимков — весь счётчик.
+    Та же арифметика, что у collect (обнуление счётчика — с нуля), но в базу ничего не пишется."""
+    out = {}
+    for key, st in peers.items():
+        row = conn.execute("SELECT rx_raw, tx_raw FROM traffic WHERE peer_public_key=? ORDER BY id DESC LIMIT 1",
+                           (key,)).fetchone() if conn else None
+        d = (st["rx"], st["tx"]) if row is None else (_delta(st["rx"], row[0]), _delta(st["tx"], row[1]))
+        if d[0] or d[1]:
+            out[key] = d
+    return out
+
+
 def stats(ctx, month=None, name=None):
     month = month or date.today().strftime("%Y-%m")
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
@@ -162,6 +175,11 @@ def stats(ctx, month=None, name=None):
     has_table = bool(conn and conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='traffic'").fetchone())
     data = usage(conn, month) if has_table else {}
+    current = month == date.today().strftime("%Y-%m")
+    if current:                                 # текущий месяц: снимок + прирост с него — живые цифры
+        for key, (rx, tx) in live(conn if has_table else None, system.dump(ctx)).items():
+            a = data.get(key, (0, 0))
+            data[key] = (a[0] + rx, a[1] + tx)
     if conn:
         conn.close()
 
@@ -179,7 +197,7 @@ def stats(ctx, month=None, name=None):
     trx, ttx = sum(r["rx"] for r in rows), sum(r["tx"] for r in rows)
 
     if ui.json_mode():
-        ui.emit_json({"month": month, "empty_db": not has_table,
+        ui.emit_json({"month": month, "empty_db": not has_table and not data, "live": current,
                       "clients": [{"name": r["name"], "removed": r["removed"], "public_key": r["key"],
                                    "downloaded_bytes": r["tx"], "uploaded_bytes": r["rx"],
                                    "total_bytes": r["rx"] + r["tx"]} for r in rows],
@@ -188,7 +206,7 @@ def stats(ctx, month=None, name=None):
 
     bar = "=" * 42
     print(f"{bar}\n{t('stats_title', ctx.proto.title, month)}\n{bar}\n")
-    if not has_table:
+    if not has_table and not data:
         print(t("empty_db") + "\n")
         return
     if not rows:

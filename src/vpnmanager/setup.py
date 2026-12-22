@@ -11,8 +11,9 @@ from . import cascade, engine as engine_mod, firewall, i18n, kmod, netutil, syst
 from .conf import normalize
 from .i18n import t
 from .util import Fail, atomic_write, run, write_tar
+from . import limits
 
-DEFAULT_SUBNET = "10.66.66.0/24"
+DEFAULT_SUBNET = limits.SERVICE_SUBNETS[0]
 
 
 def gen_obfuscation() -> dict:
@@ -95,14 +96,14 @@ def collect_params(ctx, a) -> dict:
 
     subnet = get(a.subnet, t("q_subnet"), DEFAULT_SUBNET, netutil.parse_subnet, "bad_subnet")
     own_port = ctx.server().get("port") if ctx.configured() else None
-    port = get(a.port, t("q_port"), own_port or str(20000 + secrets.randbelow(40001)),
+    port = get(a.port, t("q_port"), own_port or limits.random_port(),
                lambda x: _check_port(x, own_port), "bad_port")
     wans = system.interfaces(exclude=(ctx.iface,))
     wan = get(a.iface, t("q_wan", " ".join(wans)), system.default_wan(),
               lambda x: x if x in wans else None, "no_iface")
     endpoint = get(a.endpoint, t("q_endpoint"), system.public_ip(),
                    lambda x: x if x and netutil.valid_endpoint(x) else None, "bad_endpoint")
-    dns = get(a.dns, t("q_dns"), "1.1.1.1", netutil.parse_dns, "bad_dns")
+    dns = get(a.dns, t("q_dns"), limits.DEFAULT_DNS, netutil.parse_dns, "bad_dns")
     if a.qr is not None:
         qr = a.qr == "yes"
     elif interactive_q:
@@ -258,7 +259,7 @@ def setup(ctx, a):
         ui.say("backup_saved", backup(ctx, "setup-force"))
         old_unit, old_conf = ctx.unit, ctx.conf_path
         system.systemctl("disable", "--now", old_unit, check=False)
-        if cascade.enabled(ctx):
+        if cascade.active(ctx):
             cascade.stop_units(ctx)             # наблюдатель вернул бы правила со старыми данными
             cascade.teardown(ctx)               # правила привязаны к прежним интерфейсу и подсети
         if old_conf != os.path.join(ctx.etc, ctx.proto.iface + ".conf") and os.path.exists(old_conf):
@@ -313,9 +314,11 @@ def setup(ctx, a):
     if not ui.json_mode():
         firewall.warn_blockers(firewall.blockers(ctx, s["port"]))
     ui.say("setup_next", p.package)
+    from . import panelsetup                    # веб-панель (отдельный пакет): выключена, локально или из интернета
+    web_info = panelsetup.setup_ask(ctx, getattr(a, "web", None), getattr(a, "web_port", None))
     if ui.json_mode():
         ui.emit_json({"ok": True, "endpoint": s["endpoint"], "port": int(s["port"]), "subnet": s["subnet"],
-                      "server_ip": s["server_ip"], "lang": i18n.lang()})
+                      "server_ip": s["server_ip"], "lang": i18n.lang(), **({"web": web_info} if web_info else {})})
     return 0
 
 

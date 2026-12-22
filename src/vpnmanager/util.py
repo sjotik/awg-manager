@@ -9,13 +9,15 @@ import time
 
 
 class Fail(Exception):
-    """Ошибка для пользователя: ключ сообщения и аргументы, код возврата."""
+    """Ошибка для пользователя: ключ сообщения и аргументы, код возврата; extra — дополнительные поля ответа
+    --json (например, список клиентов, из-за которых отказ)."""
 
-    def __init__(self, key, *args, code=1):
+    def __init__(self, key, *args, code=1, extra=None):
         super().__init__(key)
         self.key = key
         self.args_ = args
         self.code = code
+        self.extra = extra or {}
 
 
 class Quit(Exception):

@@ -15,7 +15,7 @@ import subprocess
 import time
 from datetime import date
 
-from . import netutil, obstate, system, ui
+from . import geo, netutil, obstate, route, system, ui
 from .clients import valid_name
 from .i18n import t
 from .store import read_csv, write_csv
@@ -231,10 +231,13 @@ def states(ctx) -> dict:
     return st
 
 
-def _view(row, st, obs=None, best=None) -> dict:
+def _view(row, st, obs=None, best=None, pinned=(), geo_d=None) -> dict:
     s = st.get(iface(row))
     o = (obs or {}).get(int(row["id"]), {})
+    cc, src = geo.country((geo_d or {}).get(row["name"]), row["endpoint"])
     return {"name": row["name"], "iface": iface(row), "kind": row["kind"], "endpoint": row["endpoint"],
+            "country": cc, "country_src": src,
+            "pinned_clients": list(pinned),
             "address": row["address"], "added": row["added"], "up": s is not None,
             "latest_handshake": (s or {}).get("handshake") or None,
             "rx_bytes": (s or {}).get("rx", 0), "tx_bytes": (s or {}).get("tx", 0),
@@ -244,11 +247,14 @@ def _view(row, st, obs=None, best=None) -> dict:
 
 
 # ---------- команды ----------
-def add(ctx, name, path, on_saved=None):
-    """on_saved — после записи и запуска, до вывода результата (каскад пересобирает выбор)."""
+def add(ctx, name, path, on_saved=None, stage=None):
+    """on_saved — после записи и запуска, до вывода результата (каскад пересобирает выбор).
+    stage(будущий реестр) — правила каскада до записи файлов (с --check — только проверка), возвращает итог."""
     ctx.require_configured()
     if not valid_name(name):
         raise Fail("bad_nick", name or "")
+    if name in route.RESERVED:
+        raise Fail("ob_name_reserved", name, code=2)
     items = rows(ctx)
     if any(r["name"] == name for r in items):
         raise Fail("ob_exists", name)
@@ -260,6 +266,10 @@ def add(ctx, name, path, on_saved=None):
         raise Fail("ob_too_many", MAX_ID)
     row = {"name": name, "id": str(n), "kind": kind, "endpoint": p["Endpoint"], "address": i["Address"],
            "added": date.today().isoformat()}
+    res = stage(items + [row]) if stage else "skipped"
+    if ui.check_mode():
+        ui.check_report(res)
+        return
     os.makedirs(_dir(ctx), mode=0o700, exist_ok=True)
     os.chmod(_dir(ctx), 0o700)
     atomic_write(conf_path(ctx, row), render(i, p))
@@ -273,18 +283,35 @@ def add(ctx, name, path, on_saved=None):
         ui.warn("ob_dropped", ", ".join(dropped))
     if not system.unit_active(unit(ctx, row)):
         raise Fail("ob_start_failed", name, unit(ctx, row))       # запись остаётся: можно поправить и запустить
+    try:
+        geo.detect(ctx, name, row["endpoint"])  # страна по IP сервера; не вышло — служба каскада повторит позже
+    except Exception:                           # noqa: BLE001 — флаг не важнее добавления
+        pass
     if ui.json_mode():
-        ui.emit_json({"ok": True, "outbound": _view(row, states(ctx)), "ignored_keys": dropped})
+        ui.emit_json({"ok": True, "outbound": _view(row, states(ctx), geo_d=geo.read(ctx)), "ignored_keys": dropped})
     else:
         ui.say("ob_added", name, t("ob_kind_" + kind), p["Endpoint"], iface(row))
 
 
-def remove(ctx, name):
+def remove(ctx, name, stage=None):
+    """Outbound с закреплёнными клиентами не удаляется: отказ со списком клиентов (в --json — поле
+    pinned_clients). stage(будущий реестр) — как у add."""
     ctx.require_configured()
     items = rows(ctx)
     row = next((r for r in items if r["name"] == name), None)
     if not row:
         raise Fail("ob_not_found", name)
+    pinned = route.pinned(ctx.clients(), name)
+    if pinned:
+        raise Fail("ob_pinned", name, ", ".join(pinned), ctx.prog, " ".join(pinned), extra={"pinned_clients": pinned})
+    rest = [r for r in items if r is not row]
+    if not rest and os.path.exists(os.path.join(ctx.etc, "cascade")):
+        # без outbound'ов включённый каскад только блокирует клиентов: сначала решить, куда их перевести
+        raise Fail("ob_last_cascade", name, ctx.prog)
+    res = stage(rest) if stage else "skipped"
+    if ui.check_mode():
+        ui.check_report(res)
+        return
     system.systemctl("disable", "--now", unit(ctx, row), check=False)
     system.systemctl("reset-failed", unit(ctx, row), check=False)     # не держать в списке упавший юнит
     if system.iface_up(iface(row)):             # служба не остановила — снять напрямую, пока конфиг на месте
@@ -293,11 +320,72 @@ def remove(ctx, name):
             ui.warn("ob_still_up", iface(row), iface(row))
     if os.path.exists(conf_path(ctx, row)):
         os.unlink(conf_path(ctx, row))
-    _save(ctx, [r for r in items if r is not row])
+    _save(ctx, rest)
+    geo.forget(ctx, name)
     if ui.json_mode():
         ui.emit_json({"ok": True, "removed": name})
     else:
         ui.say("ob_removed", name)
+
+
+def rename(ctx, old, new, stage=None):
+    """Новое имя outbound'а. Туннель, служба и конфиг привязаны к номеру (obN) — не трогаются, трафик не
+    прерывается. Меняются реестр, маршруты закреплённых клиентов и страна. stage(реестр, клиенты) — как у add."""
+    ctx.require_configured()
+    items = rows(ctx)
+    row = next((r for r in items if r["name"] == old), None)
+    if not row:
+        raise Fail("ob_not_found", old)
+    if not valid_name(new):
+        raise Fail("bad_nick", new or "")
+    if new in route.RESERVED:
+        raise Fail("ob_name_reserved", new, code=2)
+    if new == old:
+        raise Fail("ob_rename_same", old, code=2)
+    if any(r["name"] == new for r in items):
+        raise Fail("ob_exists", new)
+    renamed = [dict(r, name=new) if r is row else r for r in items]
+    clients = ctx.clients()
+    moved = route.pinned(clients, old)
+    new_clients = [dict(c, route=route.PREFIX + new) if c["name"] in moved else c for c in clients]
+    res = stage(renamed, new_clients) if stage else "skipped"
+    if ui.check_mode():
+        ui.check_report(res)
+        return
+    # порядок: клиенты, затем реестр — оборвавшись посередине, клиенты указывают на ещё не существующее имя
+    # и уходят в резерв, а не на чужой outbound; повтор команды доводит до конца
+    if moved:
+        ctx.save_clients(new_clients)
+    _save(ctx, renamed)
+    geo.rename(ctx, old, new)
+    if ui.json_mode():
+        ui.emit_json({"ok": True, "renamed": old, "name": new, "pinned_clients": moved})
+    else:
+        ui.say("ob_renamed", old, new, iface(row))
+        if moved:
+            ui.say("ob_renamed_clients", len(moved), ", ".join(moved))
+
+
+def set_country(ctx, name, value):
+    """outbound geo ИМЯ КОД — задать страну вручную; auto — снова определять автоматически."""
+    ctx.require_configured()
+    if not any(r["name"] == name for r in rows(ctx)):
+        raise Fail("ob_not_found", name)
+    v = value.strip().upper()
+    if v != "AUTO" and not geo.CC.fullmatch(v):
+        raise Fail("ob_geo_bad", value, code=2)
+    if ui.check_mode():
+        ui.check_report("skipped")
+        return
+    geo.set_manual(ctx, name, None if v == "AUTO" else v)
+    if v == "AUTO":
+        row = next(r for r in rows(ctx) if r["name"] == name)
+        v = geo.detect(ctx, name, row["endpoint"]) or "AUTO"
+    if ui.json_mode():
+        ui.emit_json({"ok": True, "name": name, "country": None if v == "AUTO" else v})
+    else:
+        auto = value.strip().upper() == "AUTO"
+        ui.say("ob_geo_set" if not auto else "ob_geo_found" if v != "AUTO" else "ob_geo_auto", name, v)
 
 
 def list_(ctx):
@@ -308,8 +396,11 @@ def list_(ctx):
     best = obstate.selected(ctx, [int(r["id"]) for r in items], obs) if obs else None
     if obstate.mode(ctx) != "load":                 # файл мог остаться от режима load: до 5 с после смены
         obs = {n: {**v, "share": None} for n, v in obs.items()}
+    clients = ctx.clients() if ctx.proto.cascade else []
+    pins = {r["name"]: route.pinned(clients, r["name"]) for r in items}
+    geo_d = geo.read(ctx)
     if ui.json_mode():
-        ui.emit_json({"outbounds": [_view(r, st, obs, best) for r in items]})
+        ui.emit_json({"outbounds": [_view(r, st, obs, best, pins[r["name"]], geo_d) for r in items]})
         return
     if not items:
         ui.say("ob_none", ctx.prog)
@@ -327,9 +418,15 @@ def list_(ctx):
             alive += ", " + t("ob_selected")
         if isinstance(o.get("share"), int):
             alive += ", " + t("ob_share", o["share"])
-        out.append([r["name"], iface(r), t("ob_kind_" + r["kind"]), r["endpoint"], alive, hs,
+        if pins[r["name"]]:
+            alive += ", " + t("ob_pinned_n", len(pins[r["name"]]))
+        cc = geo.country(geo_d.get(r["name"]), r["endpoint"])[0] or "—"
+        out.append([r["name"], cc, iface(r), t("ob_kind_" + r["kind"]), r["endpoint"], alive, hs,
                     ui.fmt_bytes((s or {}).get("rx", 0)), ui.fmt_bytes((s or {}).get("tx", 0)), r["added"]])
     ui.table(t("ob_header"), out)
+    for r in items:
+        if r["name"] in route.RESERVED:
+            ui.warn("ob_reserved_legacy", r["name"], conf_path(ctx, r), ctx.prog)
 
 
 # ---------- жизненный цикл: пакет, restore, смена движка ----------

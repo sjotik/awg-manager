@@ -7,12 +7,13 @@ from . import JSON_SCHEMA
 from .i18n import t
 from .util import Back, Quit
 
-_state = {"json": False, "yes": False}
+_state = {"json": False, "yes": False, "check": False}
 
 
-def set_mode(json_mode=False, yes=False):
+def set_mode(json_mode=False, yes=False, check=False):
     _state["json"] = json_mode
     _state["yes"] = yes
+    _state["check"] = check
 
 
 def json_mode() -> bool:
@@ -21,6 +22,19 @@ def json_mode() -> bool:
 
 def yes_mode() -> bool:
     return _state["yes"]
+
+
+def check_mode() -> bool:
+    """--check: проверить аргументы и будущие правила nft, ничего не меняя (как nginx -t)."""
+    return _state["check"]
+
+
+def check_report(nft):
+    """Итог --check. nft: ok — правила проверены nft -c; none — таблица каскада не нужна; skipped — не затронута."""
+    if _state["json"]:
+        emit_json({"ok": True, "check": True, "nft": nft})
+    else:
+        say("check_ok", t("check_nft_" + nft))
 
 
 def say(key, *args):
@@ -99,13 +113,13 @@ def pause() -> bool:
     return ans is not None and ans.strip() != "0"
 
 
-def pick(items, label_fn):
+def pick(items, label_fn, prompt="q_client_number"):
     """Выбор из списка по номеру. Возвращает элемент; b/Enter/конец ввода — Back; 0 — Quit."""
     while True:
         for i, it in enumerate(items, 1):
             print(f"{i}. {label_fn(it)}")
         print(t("list_nav"))
-        ans = _read(t("q_client_number") + ": ")
+        ans = _read(t(prompt) + ": ")
         if ans is None:
             raise Back()
         ans = ans.strip()

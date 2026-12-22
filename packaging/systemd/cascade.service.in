@@ -10,7 +10,9 @@ ReloadPropagatedFrom=nftables.service
 Before=network-pre.target shutdown.target
 Wants=network-pre.target
 Conflicts=shutdown.target
-ConditionPathExists=@ROOT@/etc/cascade
+# каскад включён или выключен, но есть клиенты, закреплённые за outbound'ами (файл ставит сам менеджер)
+ConditionPathExists=|@ROOT@/etc/cascade
+ConditionPathExists=|@ROOT@/etc/cascade-pinned
 
 [Service]
 Type=oneshot

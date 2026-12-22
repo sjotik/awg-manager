@@ -8,15 +8,17 @@ from datetime import date
 
 from . import FORMAT_VERSION
 from .util import Fail, atomic_write, read_kv, write_kv
+from . import limits
 
-CLIENT_FIELDS = ["name", "privatekey", "publickey", "psk", "ips", "created", "source"]
+# CSV читается по позициям: новые поля — в конец. route, fallback — маршрут клиента (route.py), пусто — cascade
+CLIENT_FIELDS = ["name", "privatekey", "publickey", "psk", "ips", "created", "source", "route", "fallback"]
 REMOVED_FIELDS = ["name", "publickey", "ips", "created", "removed"]
 HISTORY_FIELDS = ["name", "publickey", "until"]   # старые ключи клиента после reissue
 
 DEFAULT_CONFIG = {
     "lang": "en",
     "qr": "yes",
-    "default_dns": "1.1.1.1",
+    "default_dns": limits.DEFAULT_DNS,
     "keepalive": "25",
     "collect_interval": "12h",
     "history_days": "0",

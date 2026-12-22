@@ -1,0 +1,12 @@
+[Unit]
+Description=@TITLE@ web panel helper (@PKG@)
+Documentation=@HOMEPAGE@
+
+[Service]
+# одна операция панели: проверка по закрытому списку и вызов @PKG@ с --json
+ExecStart=@ROOT@/bin/@PKG@ _helper
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+Environment=PYTHONDONTWRITEBYTECODE=1
+RuntimeMaxSec=300

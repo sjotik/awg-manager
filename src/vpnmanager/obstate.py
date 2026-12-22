@@ -43,22 +43,23 @@ def read(ctx, fresh=True) -> dict:
         return {}
 
 
-def selected(ctx, ids, st=None):
-    """Выбранный самый быстрый — только в режиме ping и пока он жив, иначе None."""
+def selected(ctx, ids, st=None, m=None):
+    """Выбранный самый быстрый — только в режиме ping и пока он жив, иначе None. m — режим (по умолчанию из настроек)."""
     st = read(ctx) if st is None else st
-    if mode(ctx) != "ping":
+    if (m or mode(ctx)) != "ping":
         return None
     return next((n for n in ids if st.get(n, {}).get("selected") and st[n].get("alive") is not False), None)
 
 
-def choice(ctx, ids) -> tuple:
+def choice(ctx, ids, m=None) -> tuple:
     """({куда новые соединения: вес}, мёртвые, numgen) для таблицы каскада по состоянию наблюдателя;
     непроверенные — живые (решит первая проба). Режим ping — самый быстрый, если наблюдатель его выбрал;
-    load — доли наблюдателя."""
+    load — доли наблюдателя. m — режим (balancer MODE ставит правила до записи настройки)."""
+    m = m or mode(ctx)
     st = read(ctx)
     live = [n for n in ids if st.get(n, {}).get("alive") is not False]
-    best = selected(ctx, ids, st)
+    best = selected(ctx, ids, st, m)
     pick = {best: 1} if best is not None else dict.fromkeys(live, 1)
-    if mode(ctx) == "load" and live and all(isinstance(st.get(n, {}).get("weight"), int) for n in live):
+    if m == "load" and live and all(isinstance(st.get(n, {}).get("weight"), int) for n in live):
         pick = {n: st[n]["weight"] for n in live}       # доли наблюдателя; у нового ещё нет — поровну
-    return pick, [n for n in ids if n not in live], gen(mode(ctx))
+    return pick, [n for n in ids if n not in live], gen(m)

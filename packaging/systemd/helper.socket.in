@@ -1,0 +1,17 @@
+[Unit]
+Description=@TITLE@ web panel helper socket (@PKG@)
+Documentation=@HOMEPAGE@
+
+[Socket]
+# только root и пользователь панели; на каждое соединение — свой короткий процесс помощника
+ListenStream=/run/@PKG@-helper.sock
+SocketUser=root
+SocketGroup=@PKG@-web
+SocketMode=0660
+Accept=yes
+MaxConnections=16
+# остановка сокета (удаление пакета) убирает и файл сокета
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

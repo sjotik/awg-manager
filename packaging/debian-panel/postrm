@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+case "$1" in
+    remove)
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        ;;
+    purge)
+        # настройки панели, логин и сертификат; VPN и клиенты — в пакетах сервисов, их это не касается
+        rm -rf /opt/@PKG@
+        userdel @PKG@-web >/dev/null 2>&1 || true
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        ;;
+esac
+exit 0

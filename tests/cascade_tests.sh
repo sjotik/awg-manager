@@ -2,8 +2,8 @@
 #
 # Каскад awg-manager на стенде: сервер, два клиента, три выхода (ob1, ob2 — AmneziaWG, ob3 — WireGuard),
 # «интернет» 172.31.0.20. Каскад и прямой выход, режимы балансера, падение и возврат выхода, блокировка без
-# утечки, перенос UDP и обрыв TCP мёртвого выхода, MTU, самовосстановление правил, перезагрузка, обновление,
-# remove/purge, backup/restore.
+# утечки, перенос UDP и обрыв TCP мёртвого выхода, MTU, самовосстановление правил, маршруты клиентов (direct,
+# закрепление, резерв, --check), перезагрузка, обновление, remove/purge, backup/restore, cascade off --to.
 #   tests/cascade_tests.sh [образ]     по умолчанию debian:trixie
 #   KEEP=1 tests/cascade_tests.sh      оставить стенд после тестов
 #
@@ -172,6 +172,11 @@ eq "$(M config set probe_targets $NET_IP >/dev/null 2>&1; echo $?)" 0 "probe_tar
 out=$(M --lang ru config set probe_targets $SRV_OUT 2>&1); rc=$?
 check "probe_targets: адрес самого сервера отклонён с объяснением" bash -c "(( $rc == 2 )) && grep -q 'не адреса этого сервера' <<< \"\$1\"" _ "$out"
 eq "$(M balancer --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["probe_targets"])')" "['$NET_IP']" "probe_targets не изменился"
+eq "$(M config set probe_targets "$NET_IP, Example.com" >/dev/null 2>&1; echo $?)" 0 "probe_targets: имя хоста принимается, пробел после запятой не мешает"
+eq "$(M balancer --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["probe_targets"])')" "['$NET_IP', 'example.com']" "имя хоста сохранено в нижнем регистре"
+check "outbound'ы живы: неразрешимое на стенде имя не мешает IPv4-адресу" wait_for 20 alive_is 1 True
+eq "$(M config set probe_targets "bad_host" >/dev/null 2>&1; echo $?)" 2 "probe_targets: неверное имя отклонено"
+M config set probe_targets $NET_IP >/dev/null 2>&1
 eq "$(exit_of 1)" direct "outbound'ы добавлены, каскад выключен: выход по-прежнему напрямую"
 
 # ======================================================================
@@ -355,6 +360,225 @@ s=$(spread 1 9)
 check "ob2 снова получает соединения" bash -c "(( $(cnt "$s" ob2) > 0 ))"
 
 # ======================================================================
+# Маршрут клиента: c1 (10.66.66.2) переключаем, c2 (10.66.66.3) — контроль. Имена outbound'ов: exit1..exit3.
+jget() { python3 -c "import sys, json; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$1"; }
+route_of() { M route "$1" --json | jget "d['route']$2"; }        # route_of c1 "['effective']['target']"
+eff_is() { [[ $(route_of "$1" "['effective']['target']") == "$2" ]]; }
+in_set() { srv "nft list set ip awgm-cascade $1" | grep -q -- "$2"; }
+in_pin() { srv "nft list map ip awgm-cascade pin" | grep -qE -- "$1 : 0x0*${2}000000"; }   # in_pin 10.66.66.2 2
+udp_tail() { cli 1 "grep -v '^-' /tmp/udp | tail -${1:-1}" | sort -u | xargs; }
+# состояние, которое --check не должен менять: файлы данных, список etc, таблица каскада
+snap() { srv "md5sum $ROOT/clients/clients.csv $ROOT/etc/outbounds/outbounds.csv $ROOT/etc/config; ls $ROOT/etc $ROOT/clients; nft -s list table ip awgm-cascade | md5sum"; }
+
+section "route: напрямую"
+M balancer roundrobin >/dev/null
+eq "$(M route c1 direct >/dev/null 2>&1; echo $?)" 0 "route c1 direct"
+s=$(spread 1 8)
+eq "$(cnt "$s" direct)" 8 "direct: клиент выходит с адреса сервера"
+s=$(spread 2 6)
+eq "$(cnt "$s" direct)$(cnt "$s" none)" 00 "клиент 2 по-прежнему только через outbound'ы"
+check "адрес c1 в наборе direct" in_set direct 10.66.66.2
+eq "$(route_of c1 "['effective']['target']")" direct "route --json: действует direct"
+check "большая загрузка напрямую без clamp" bash -c "[[ \$(docker exec vpnm-client1 curl -s -m 60 -o /dev/null -w '%{size_download}' http://$NET_IP:8000/bytes/52428800) == 52428800 ]]"
+
+section "route: закрепление за outbound'ом"
+M route c1 exit2 >/dev/null 2>&1
+eq "$(route_of c1 "['fallback']")" blocked "резерв по умолчанию — blocked"
+s=$(spread 1 12)
+eq "$(cnt "$s" ob2)" 12 "закреплённый: все новые соединения через exit2"
+check "pin: 10.66.66.2 → метка exit2" in_pin 10.66.66.2 2
+check "из набора direct ушёл" bash -c "! docker exec vpnm-server nft list set ip awgm-cascade direct | grep -q 10.66.66.2"
+s=$(spread 2 9)
+check "клиент 2 — через балансер (не один outbound)" bash -c "(( ($(cnt "$s" ob1) > 0) + ($(cnt "$s" ob2) > 0) + ($(cnt "$s" ob3) > 0) >= 2 ))"
+
+section "Резерв: blocked / cascade / direct"
+for fb in blocked cascade direct; do
+    M route c1 exit2 --fallback "$fb" >/dev/null 2>&1
+    ob_down 2
+    check "[$fb] exit2 признан мёртвым" wait_for 30 alive_is 2 False
+    s=$(spread 1 6 3)
+    echo "       [$fb] при мёртвом exit2: $s"
+    case $fb in
+        blocked) eq "$(cnt "$s" none)" 6 "[blocked] без интернета, напрямую — ни одного"
+                 eq "$(route_of c1 "['effective']['target']")/$(route_of c1 "['effective']['reason']")" blocked/outbound_dead "[blocked] route --json: blocked, outbound_dead"
+                 check "[blocked] адрес в наборе blocked" in_set blocked 10.66.66.2 ;;
+        cascade) eq "$(cnt "$s" ob2)$(cnt "$s" direct)$(cnt "$s" none)" 000 "[cascade] через живые outbound'ы"
+                 eq "$(route_of c1 "['effective']['target']")" cascade "[cascade] route --json: cascade" ;;
+        direct)  eq "$(cnt "$s" direct)" 6 "[direct] напрямую с адреса сервера" ;;
+    esac
+    s=$(spread 2 4)
+    eq "$(cnt "$s" ob2)$(cnt "$s" direct)$(cnt "$s" none)" 000 "[$fb] клиент 2 не затронут"
+    ob_up 2
+    check "[$fb] exit2 вернулся" wait_for 60 alive_is 2 True
+    s=$(spread 1 6)
+    eq "$(cnt "$s" ob2)" 6 "[$fb] после возврата новые соединения снова через exit2"
+done
+
+section "Возврат outbound'а: открытое на резерве соединение остаётся, новые — через outbound"
+M route c1 exit2 --fallback direct >/dev/null 2>&1
+ob_down 2
+check "exit2 мёртв" wait_for 30 alive_is 2 False
+udp_start; sleep 3
+eq "$(udp_tail)" "$SRV_OUT" "UDP-поток на резерве direct идёт напрямую"
+check "соединение резерва помечено как прямое (метка 127)" srv "conntrack -L -p udp -s 10.66.66.2 --dport 9000 2>/dev/null | grep -q 'mark=$((127 << 24))'"
+ob_up 2
+check "exit2 вернулся" wait_for 60 alive_is 2 True
+sleep 3
+eq "$(udp_tail 5)" "$SRV_OUT" "после возврата exit2 старый UDP-поток по-прежнему напрямую (conntrack не сброшен)"
+s=$(spread 1 6)
+eq "$(cnt "$s" ob2)" 6 "а новые соединения — через exit2"
+cli 1 "pkill -f udpflow.py; true"
+
+section "Все outbound'ы мертвы: direct работает"
+M route c1 direct >/dev/null 2>&1
+for n in 1 2 3; do ob_down "$n"; done
+check "все признаны мёртвыми" wait_for 30 alive_count 0
+check "direct-клиент в интернете" direct_ok 1
+eq "$(exit_of 2 3)" none "клиент 2 (cascade) заблокирован"
+eq "$(route_of c2 "['effective']['target']")/$(route_of c2 "['effective']['reason']")" blocked/all_dead "route --json: blocked, all_dead"
+M route c1 exit2 --fallback direct >/dev/null 2>&1
+eq "$(exit_of 1 3)" direct "закреплённый с резервом direct — напрямую"
+M route c1 exit2 --fallback cascade >/dev/null 2>&1
+eq "$(exit_of 1 3)/$(route_of c1 "['effective']['target']")" none/blocked "резерв cascade при всех мёртвых — блокировка"
+for n in 1 2 3; do ob_up "$n"; done
+check "все вернулись" wait_for 60 alive_count 3
+
+section "rename, remove: маршрут и адрес"
+M route c1 exit3 >/dev/null 2>&1
+eq "$(route_of c1 "['outbound']")/$(route_of c1 "['fallback']")" exit3/cascade "смена outbound'а без --fallback сохраняет прежний резерв"
+eq "$(M route c1 c2 cascade --check >/dev/null 2>&1; echo $?)" 0 "закреплённый с резервом и обычный клиент вместе переводятся на cascade"
+eq "$(M route c1 direct --check >/dev/null 2>&1; echo $?)" 0 "закреплённый с резервом переводится на direct без --fallback"
+eq "$(M rename c1 c1x >/dev/null 2>&1; echo $?)" 0 "rename c1 → c1x"
+eq "$(route_of c1x "['mode']")/$(route_of c1x "['outbound']")" outbound/exit3 "маршрут переехал вместе с клиентом"
+s=$(spread 1 6)
+eq "$(cnt "$s" ob3)" 6 "после rename — по-прежнему через exit3"
+M rename c1x c1 >/dev/null 2>&1
+# outbound rename: туннель по номеру не трогается, закреплённые клиенты и страна переезжают за именем
+M outbound geo exit3 FI >/dev/null 2>&1
+pid3=$(srv "systemctl show -p MainPID --value $PKG-outbound@ob3 2>/dev/null")
+eq "$(M outbound rename exit3 fi-hel --check >/dev/null 2>&1; echo $?)" 0 "outbound rename --check"
+eq "$(M outbound list --json | jget '[o["name"] for o in d["outbounds"]]')" "['exit1', 'exit2', 'exit3']" "--check ничего не переименовал"
+eq "$(M outbound rename exit3 fi-hel >/dev/null 2>&1; echo $?)" 0 "outbound rename exit3 → fi-hel"
+eq "$(route_of c1 "['outbound']")/$(route_of c1 "['fallback']")" fi-hel/cascade "закреплённый клиент остался за переименованным, резерв прежний"
+eq "$(ob_field 3 name)/$(ob_field 3 country)/$(ob_field 3 alive)" fi-hel/FI/True "тот же ob3: страна переехала, живость не сбросилась"
+eq "$(srv "systemctl show -p MainPID --value $PKG-outbound@ob3 2>/dev/null")" "$pid3" "туннель ob3 не перезапускался"
+s=$(spread 1 6)
+eq "$(cnt "$s" ob3)" 6 "после outbound rename — по-прежнему через ob3"
+out=$(M outbound rename fi-hel exit1 --json 2>/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"]' <<< "$out")" "1/ob_exists" "outbound rename в занятое имя — отказ"
+eq "$(M outbound rename fi-hel direct >/dev/null 2>&1; echo $?)" 2 "outbound rename в слово маршрута — код 2"
+eq "$(M outbound rename nosuch x1 >/dev/null 2>&1; echo $?)" 1 "outbound rename неизвестного — код 1"
+eq "$(M outbound rename fi-hel 'bad name' >/dev/null 2>&1; echo $?)" 1 "outbound rename: неверное имя"
+M outbound rename fi-hel exit3 >/dev/null 2>&1
+M outbound geo exit3 auto >/dev/null 2>&1
+eq "$(route_of c1 "['outbound']")" exit3 "обратное переименование"
+M add c3 --route direct >/dev/null 2>&1
+check "add --route direct: адрес c3 сразу в direct" in_set direct 10.66.66.4
+M remove c3 -y >/dev/null 2>&1
+check "remove: адрес сразу ушёл из direct (без ожидания наблюдателя)" bash -c "! docker exec vpnm-server nft list set ip awgm-cascade direct | grep -q 10.66.66.4"
+
+section "outbound remove с закреплёнными клиентами"
+M route c1 exit2 >/dev/null 2>&1
+out=$(M outbound remove exit2 -y --json 2>&1 >/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"], d["pinned_clients"], "message" in d' <<< "$out")" "1/('ob_pinned', ['c1'], True)" "отказ: JSON со списком клиентов"
+check "outbound остался и работает" alive_is 2 True
+out=$(M --lang ru outbound remove exit2 -y 2>&1); rc=$?
+check "отказ по-русски, с именем клиента" bash -c "(( $rc == 1 )) && grep -q 'закреплены' <<< \"\$1\" && grep -q c1 <<< \"\$1\"" _ "$out"
+out=$(M --lang en outbound remove exit2 -y 2>&1); rc=$?
+check "отказ по-английски" bash -c "(( $rc == 1 )) && grep -q 'pinned to outbound exit2' <<< \"\$1\"" _ "$out"
+eq "$(M outbound list --json | jget '{o["name"]: o["pinned_clients"] for o in d["outbounds"]}')" "{'exit1': [], 'exit2': ['c1'], 'exit3': []}" "outbound list --json: pinned_clients"
+
+section "Имена outbound'ов: ключевые слова маршрута заняты"
+for nm in cascade direct blocked; do
+    out=$(M outbound add "$nm" --conf /root/ob/ob1.conf --json 2>&1 >/dev/null); rc=$?
+    eq "$rc/$(jget 'd["error"]' <<< "$out")" "2/ob_name_reserved" "outbound add $nm — отказ"
+done
+out=$(M outbound add exit1 --conf /root/ob/ob1.conf --json 2>&1 >/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"]' <<< "$out")" "1/ob_exists" "занятое имя — отказ"
+
+section "add --route и проверка ввода"
+out=$(M add c4 --route exit1 --fallback cascade --json)
+eq "$(jget 'd["client"]["route"]["mode"], d["client"]["route"]["outbound"], d["client"]["route"]["fallback"]' <<< "$out")" "('outbound', 'exit1', 'cascade')" "add --route exit1 --fallback cascade"
+M remove c4 -y >/dev/null 2>&1
+eq "$(M add c5 --json | jget 'd["client"]["route"]["mode"]')" cascade "add без --route — cascade"
+M remove c5 -y >/dev/null 2>&1
+out=$(M add c6 --route nosuch --json 2>&1 >/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"]' <<< "$out")" "1/route_ob_not_found" "add --route с неизвестным outbound'ом"
+out=$(M add c6 --fallback direct --json 2>&1 >/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"]' <<< "$out")" "2/route_fallback_needs_outbound" "add --fallback без outbound'а"
+out=$(M route nosuch direct --json 2>&1 >/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"], d["schema"]' <<< "$out")" "1/('client_not_found', 1)" "route: неизвестный клиент"
+out=$(M route c2 nosuchob --json 2>&1 >/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"]' <<< "$out")" "1/route_ob_not_found" "route: неизвестный outbound"
+eq "$(M route c2 direct --fallback bogus >/dev/null 2>&1; echo $?)" 2 "route: неверный --fallback — код 2"
+eq "$(M route --fallback cascade >/dev/null 2>&1; echo $?)" 2 "route --fallback без клиента — код 2"
+out=$(M route c2 direct --fallback cascade --json 2>&1 >/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"]' <<< "$out")" "2/route_fallback_needs_outbound" "route: резерв только у закреплённого"
+
+section "Несколько клиентов: всё или ничего"
+h=$(srv "md5sum < $ROOT/clients/clients.csv")
+out=$(M route c1 c2 nosuch direct --json 2>&1 >/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"]' <<< "$out")" "1/client_not_found" "один неизвестный — отказ"
+eq "$(srv "md5sum < $ROOT/clients/clients.csv")" "$h" "clients.csv не изменился"
+check "c1 по-прежнему закреплён" in_pin 10.66.66.2 2
+out=$(M route c1 c2 direct --json); rc=$?
+eq "$rc/$(jget '[c["route"]["mode"] for c in d["clients"]]' <<< "$out")" "0/['direct', 'direct']" "route c1 c2 direct"
+check "оба в наборе direct" bash -c "docker exec vpnm-server nft list set ip awgm-cascade direct | grep -q 10.66.66.2 && docker exec vpnm-server nft list set ip awgm-cascade direct | grep -q 10.66.66.3"
+M route c2 cascade >/dev/null 2>&1
+
+section "route: только резерв у нескольких клиентов"
+M route c1 c2 exit1 --fallback blocked >/dev/null 2>&1
+out=$(M route c1 c2 --fallback direct --json); rc=$?
+eq "$rc/$(jget '[(c["route"]["outbound"], c["route"]["fallback"]) for c in d["clients"]]' <<< "$out")" "0/[('exit1', 'direct'), ('exit1', 'direct')]" "route c1 c2 --fallback direct: резерв сменился, outbound прежний"
+M route c2 cascade >/dev/null 2>&1
+out=$(M route c1 c2 --fallback direct --json 2>&1 >/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"]' <<< "$out")" "2/route_fallback_needs_outbound" "только резерв: незакреплённый клиент — отказ, ничего не изменено"
+eq "$(route_of c1 "['fallback']")" direct "c1 не тронут после отказа"
+M route c1 exit2 --fallback blocked >/dev/null 2>&1
+
+section "--check: ничего не меняет, ошибки показывает"
+srv "sed 's|^Address.*|Address = 10.201.9.9/32|' /root/ob/ob1.conf > /root/ob/chk.conf"
+M route c1 exit2 >/dev/null 2>&1
+a=$(snap)
+for cmd in "route c1 direct" "route c1 c2 exit1 --fallback direct" "add chk --route direct" "remove c2" "rename c2 c2x" \
+           "outbound add chk --conf /root/ob/chk.conf" "outbound remove exit3" "cascade on" "cascade off --to direct" \
+           "balancer load" "config set qr yes"; do
+    # shellcheck disable=SC2086
+    out=$(M $cmd --check --json); rc=$?
+    eq "$rc/$(jget 'd["ok"], d["check"], d["nft"]' <<< "$out")" "0/(True, True, 'ok')" "--check $cmd"
+done
+eq "$(snap)" "$a" "--check: файлы и правила не изменились"
+check "--check: outbound chk не появился" bash -c "! docker exec vpnm-server $PKG outbound list | grep -q '^chk '"
+out=$(M route c1 nosuch --check --json 2>&1 >/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"]' <<< "$out")" "1/route_ob_not_found" "--check: неизвестный outbound"
+out=$(M outbound remove exit2 --check --json 2>&1 >/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"]' <<< "$out")" "1/ob_pinned" "--check: outbound с закреплёнными"
+out=$(M cascade off --check --json 2>&1 >/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"]' <<< "$out")" "2/cascade_off_need_to" "--check: cascade off без --to"
+out=$(M --lang ru route c1 direct --check 2>&1); rc=$?
+check "--check по-русски: «ничего не изменено»" bash -c "(( $rc == 0 )) && grep -q 'ничего не изменено' <<< \"\$1\"" _ "$out"
+eq "$(M list --check >/dev/null 2>&1; echo $?)" 2 "--check у команды без проверки — код 2"
+eq "$(snap)" "$a" "после ошибок --check тоже ничего не изменилось"
+
+section "Маршруты после nft flush"
+M route c2 direct >/dev/null 2>&1
+srv "nft delete table ip awgm-cascade"
+check "таблица и группы восстановлены наблюдателем" wait_for 15 bash -c "docker exec vpnm-server nft list map ip awgm-cascade pin | grep -q 10.66.66.2 && docker exec vpnm-server nft list set ip awgm-cascade direct | grep -q 10.66.66.3"
+M route c2 cascade >/dev/null 2>&1
+
+section "JSON-формы и языки"
+out=$(M list --json)
+eq "$(jget 'all(set(c["route"]) == {"mode", "outbound", "fallback", "effective"} and set(c["route"]["effective"]) == {"target", "outbound", "reason"} for c in d["clients"])' <<< "$out")" True "list --json: объект route у каждого клиента"
+eq "$(M show c1 --json | jget 'd["client"]["route"]["outbound"]')" exit2 "show --json: route"
+eq "$(M route --json | jget 'd["cascade"], [r["name"] for r in d["routes"]]')" "(True, ['c1', 'c2'])" "route --json: все клиенты"
+eq "$(M cascade --json | jget 'sorted(d["cascade"]["routes"]), d["cascade"]["routes"]["configured"]')" "(['configured', 'effective', 'fallback_active'], {'cascade': 1, 'direct': 0, 'outbound': 1})" "cascade --json: сводка маршрутов"
+eq "$(M status --json | jget 'd["status"]["cascade"]["routes"]["effective"]["outbound"]')" 1 "status --json: сводка маршрутов"
+check "route по-русски" bash -c "docker exec vpnm-server $PKG --lang ru route | grep -q 'КЛИЕНТ.*МАРШРУТ'"
+check "route по-английски" bash -c "docker exec vpnm-server $PKG --lang en route | grep -q 'CLIENT.*ROUTE'"
+check "status: закреплённые клиенты видны" bash -c "docker exec vpnm-server $PKG --lang ru status | grep -q 'через свой outbound 1'"
+M route c1 exit2 --fallback cascade >/dev/null 2>&1     # для перезагрузки и restore: c1 закреплён, c2 — cascade
+
+# ======================================================================
 section "Перезагрузка сервера"
 # Docker при перезапуске контейнера может переставить сети местами (eth0 ↔ eth1) — на настоящем сервере имена
 # интерфейсов постоянны; перезапускаем, пока «интернет» снова не на eth0, иначе прямой выход (NAT на eth0)
@@ -374,6 +598,9 @@ check "клиент снова через каскад" wait_for 60 client_ok 1
 s=$(spread 1 10)
 eq "$(cnt "$s" direct)" 0 "после перезагрузки — ни одного запроса напрямую"
 eq "$(mtus)" "1360 1360 1360" "после перезагрузки MTU outbound'ов на месте"
+eq "$(route_of c1 "['outbound']")/$(route_of c1 "['fallback']")" exit2/cascade "после перезагрузки маршрут c1 на месте"
+s=$(spread 1 6)
+eq "$(cnt "$s" ob2)" 6 "после перезагрузки закреплённый — через exit2"
 
 section "Обновление пакета без разрыва"
 check "до обновления все живы" wait_for 30 alive_count 3
@@ -409,6 +636,9 @@ check "каскад восстановлен со всеми outbound'ами" wa
 eq "$(M balancer --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["balancer"])')" load "режим балансера восстановлен"
 check "клиент через каскад после restore" wait_for 60 client_ok 1
 eq "$(mtus)" "1360 1360 1360" "после restore MTU outbound'ов 1360"
+eq "$(route_of c1 "['outbound']")/$(route_of c2 "['mode']")" exit2/cascade "после restore маршруты клиентов на месте"
+s=$(spread 1 6)
+eq "$(cnt "$s" ob2)" 6 "после restore закреплённый — через exit2"
 
 section "apt remove и повторная установка"
 srv "DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq $PKG >/dev/null 2>&1"
@@ -419,20 +649,45 @@ check "после установки каскад снова работает" w
 check "клиент через каскад" wait_for 60 client_ok 1
 
 # ======================================================================
-section "cascade off"
+section "cascade off: куда клиентов с маршрутом cascade"
 out=$(M --lang en cascade off 2>&1); rc=$?
-eq "$rc" 0 "cascade off"
+check "без --to вне терминала — ошибка с подсказкой" bash -c "(( $rc == 2 )) && grep -q -- '--to' <<< \"\$1\"" _ "$out"
+out=$(M cascade off --json 2>&1 >/dev/null); rc=$?
+eq "$rc/$(jget 'd["error"]' <<< "$out")" "2/cascade_off_need_to" "--json без --to — ошибка"
+check "каскад остался включён" bash -c "[[ \$(docker exec vpnm-server $PKG cascade --json | grep -o '\"enabled\": [a-z]*') == '\"enabled\": true' ]]"
+out=$(M --lang en cascade off --to exit3 2>&1); rc=$?
+eq "$rc" 0 "cascade off --to exit3"
 check "сообщение на английском" has "$out" "Cascade is off"
+eq "$(route_of c2 "['mode']")/$(route_of c2 "['outbound']")/$(route_of c2 "['fallback']")" outbound/exit3/blocked "маршрут c2 переписан насовсем: exit3, резерв blocked"
+eq "$(route_of c1 "['outbound']")" exit2 "закреплённый c1 не тронут"
+s=$(spread 2 6); eq "$(cnt "$s" ob3)" 6 "c2 — через exit3"
+s=$(spread 1 6); eq "$(cnt "$s" ob2)" 6 "c1 — по-прежнему через exit2"
+check "таблица осталась, но без балансера" srv "nft list chain ip awgm-cascade route >/dev/null && ! nft list chain ip awgm-cascade route | grep -q 'jump pick'"
+check "наблюдатель работает (закреплённым нужен резерв)" srv "systemctl is-active --quiet $PKG-balancer.service"
+eq "$(M route c2 --json | jget 'd["route"]["effective"]["target"]')" outbound "route --json при выключенном каскаде"
+
+section "cascade on: никого не переносит"
+eq "$(M cascade on >/dev/null 2>&1; echo $?)" 0 "cascade on"
+eq "$(route_of c1 "['outbound']")/$(route_of c2 "['outbound']")" exit2/exit3 "маршруты не изменились"
+check "балансер снова в цепочке route" srv "nft list chain ip awgm-cascade route | grep -q 'jump pick'"
+M route c1 c2 cascade >/dev/null 2>&1
+
+section "cascade off --to direct"
+out=$(M --lang en cascade off --to direct 2>&1); rc=$?
+eq "$rc" 0 "cascade off --to direct"
+check "сообщение на английском" has "$out" "Cascade is off"
+eq "$(route_of c1 "['mode']")/$(route_of c2 "['mode']")" direct/direct "маршруты переписаны на direct"
 if wait_for 10 direct_ok 1; then
     ok "клиенты снова выходят напрямую"
 else
     bad "клиенты снова выходят напрямую" "выход: $(exit_of 1)"
     srv "ip rule; nft list tables; ip route; systemctl is-active $PKG@awg0.service; conntrack -L -s 10.66.66.2 2>/dev/null | head" | sed 's/^/       /'
 fi
-check "таблица и правила маршрутизации сняты" srv "! nft list tables | grep -q awgm-cascade && ! ip rule | grep -qE 'lookup 1[0-9][0-9] '"
+check "закреплённых нет: таблица и правила маршрутизации сняты" srv "! nft list tables | grep -q awgm-cascade && ! ip rule | grep -qE 'lookup 1[0-9][0-9] '"
 check "наблюдатель остановлен, его состояние убрано" srv "! systemctl is-active --quiet $PKG-balancer.service && ! test -e /run/$PKG"
 check "ufw: правила пересылки в outbound'ы сняты" srv "ufw status >/dev/null && ! ufw status | grep -qE ' ob[0-9]+ '"
 check "outbound'ы остаются поднятыми" srv "systemctl is-active --quiet $PKG-outbound@ob1.service"
+check "флага закреплённых нет" srv "! test -e $ROOT/etc/cascade-pinned"
 
 # ======================================================================
 printf '\n\033[1mИтого каскад (%s, %s): %d прошло, %d не прошло\033[0m\n' "$PKG" "$BASE" "$PASS" "$FAIL"

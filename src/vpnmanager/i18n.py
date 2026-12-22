@@ -54,6 +54,111 @@ RU = {
     "started": "{} запущен: {}:{}/udp, подсеть {}, сервер {}",
     "service_failed": "служба {} не запустилась, смотрите: journalctl -u {} -n 50",
     "setup_next": "Добавить клиента: {} add ИМЯ",
+    "restore_bad_value": "архив {}: недопустимое значение ({}), ничего не изменено",
+    "restore_too_big": "архив {}: распакованные файлы больше {} МБ, ничего не изменено",
+    "restore_hooks": "архив {}: в конфиге сервера чужие команды, они выполнились бы от root:\n  {}\nНичего не изменено. Если это ваш архив и команды ваши: restore ФАЙЛ --trust",
+    "restore_hooks_trusted": "восстанавливаются чужие команды конфига сервера (--trust):\n  {}",
+    # веб-панель
+    "q_web_intro": "Веб-панель управления:",
+    "web_opt_off": "выключена (включить позже: {0} web local | {0} web public)",
+    "web_opt_local": "только с этого сервера, 127.0.0.1 — вход через SSH-туннель (рекомендуется)",
+    "web_opt_public": "из интернета — только по HTTPS и по секретному адресу",
+    "q_web_mode": "Выбор",
+    "q_web_port": "TCP-порт панели",
+    "web_bad_port": "порт {} занят или неверный ({}–{})",
+    "q_web_user": "Логин панели",
+    "q_web_password": "Пароль панели (не меньше {} символов, пусто — придумать): ",
+    "q_web_password2": "Ещё раз: ",
+    "web_weak_password": "пароль — от {} до {} символов",
+    "web_first_login": "  логин и пароль задаются при первом входе: откройте адрес выше",
+    "web_login_reset": "Логин и пароль сброшены: при следующем открытии панель попросит задать новые.",
+    "web_password_mismatch": "пароли не совпадают",
+    "web_bad_user": "логин «{}»: 3–32 символа, латиница, цифры, . _ -",
+    "web_login_set": "Логин панели: {}",
+    "web_password_generated": "Пароль панели: {}  — сохраните, больше он не показывается",
+    "web_sessions_dropped": "Все входы в панель завершены: войдите заново.",
+    "installing_pkg": "Установка {}...",
+    "web_cert_found": "Найдены сертификаты certbot — какой использовать для панели:",
+    "web_cert_self": "самоподписанный (браузер покажет предупреждение; сверьте отпечаток)",
+    "q_web_cert": "Сертификат",
+    "web_cert_pair": "нужны оба ключа: --cert ФАЙЛ --key ФАЙЛ",
+    "web_bad_cert": "сертификат {} не подходит: {}",
+    "web_bad_allow": "не IP-адрес и не подсеть: {} (пример: 192.0.2.10 или 198.51.100.0/24)",
+    "web_allow_many": "слишком много адресов в списке: не больше {}",
+    "web_allow_list": "Панель открывается только с: {} (и всегда с 127.0.0.1 — для SSH-туннеля).",
+    "web_allow_any": "Панель открывается с любых адресов.",
+    "web_bad_trial": "--trial: от {1} до {2} секунд, получено {0}",
+    "web_confirmed": "Новые настройки доступа к панели подтверждены.",
+    "web_no_trial": "Нечего подтверждать: пробной смены нет.",
+    "web_rolled_back": "Новые настройки панели не подтверждены вовремя — возвращены прежние.",
+    "update_never": "Обновления ещё не проверялись: {} update check",
+    "update_latest": "Установлена последняя версия: {}.",
+    "update_available": "Доступна версия {} (установлена {}). Что нового: {}\nУстановить: {} update install",
+    "update_installing": "Идёт установка обновления: journalctl -u {}",
+    "update_last_failed": "Обновление до {} не установилось, журнал: {}",
+    "update_done": "Обновление до {} установлено (журнал: {}).",
+    "update_started": "Установка {} запущена отдельной службой. Ход: journalctl -fu {}",
+    "update_check_failed": "не удалось узнать о новой версии на GitHub: {}",
+    "update_download_failed": "не удалось скачать обновление: {}",
+    "update_too_big": "файл обновления слишком большой: {}",
+    "update_not_newer": "обновлять нечего: установлена {}, последняя {}",
+    "update_unsigned": "релиз {} не подписан — установка отменена",
+    "update_bad_signature": "подпись релиза {} не прошла проверку ключом из пакета — установка отменена",
+    "update_bad_sum": "контрольная сумма {} не совпадает с подписанной — установка отменена",
+    "update_no_asset": "в релизе {} нет пакета {}",
+    "update_no_key": "в этой сборке нет ключа проверки релизов — обновите пакет вручную",
+    "update_no_gpgv": "нечем проверить подпись (нет ни gpgv, ни sqv): apt install gpgv",
+    "update_busy": "обновление уже устанавливается: journalctl -u {}",
+    "update_start_failed": "не удалось запустить установку: {}",
+    "release_not_found": "в релизах проекта нет версии {}",
+    "install_deps_failed": "apt не может поставить зависимости: {}",
+    "no_space": "мало места в {}: нужно около {} МБ, свободно {} МБ",
+    "svc_not_configured": "не настроен",
+    "svc_not_installed": "не установлен",
+    "svc_installed": "{} уже установлен",
+    "svc_configured": "{} уже настроен",
+    "svc_not_installed_err": "{} не установлен: сначала awg-manager-panel install",
+    "svc_install_started": "{} {}: подпись и суммы проверены, места хватает — установка идёт (journalctl -u {})",
+    "svc_remove_started": "{}: удаление идёт отдельной службой (journalctl -u {})",
+    "svc_removed": "{} удалён вместе с настройками и клиентами (журнал: {})",
+    "svc_remove_failed": "{}: удалить не удалось, журнал: {}",
+    "no_service": "сервис не выбран или не установлен",
+    "panel_installing": "Веб-панель — отдельный пакет awg-manager-panel: скачиваю {} из релизов проекта, проверяю подпись…",
+    "panel_install_failed": "пакет панели не установился, журнал: {}",
+    "panel_not_installed": "Веб-панель не установлена. Включить (пакет панели поставится сам): {0} web local | {0} web public",
+    "panel_not_installed_err": "веб-панель не установлена: {} web local | web public",
+    "panel_already": "Веб-панель уже включена и управляет этим сервисом: {}",
+    "panel_install_later": "Панель не установлена: {}. VPN настроен; поставить панель позже: {} web local",
+    "panel_enable_failed": "Панель не включилась: {}. Включить вручную: awg-manager-panel local | awg-manager-panel public",
+    "panel_help": """{prog} — веб-панель для awg-manager и wg-manager (одна на сервер)
+
+  {prog}                         состояние панели и сервисов
+  {prog} local [--port N]        включить: только с сервера (SSH-туннель)
+  {prog} public [--port N] [--host ИМЯ] [--cert F --key F]   включить из интернета (HTTPS)
+  {prog} off                     выключить
+  {prog} login [--user ИМЯ]      задать логин и пароль (--reset — задать при первом входе)
+  {prog} path                    новый секретный путь
+  {prog} allow [add|remove|set АДРЕС…|clear]   доступ только с этих адресов
+  {prog} renew                   перевыпустить свой сертификат
+  {prog} services                установленные сервисы
+  {prog} install awg|wg          поставить сервис из релиза (подпись, место на диске)
+  {prog} remove awg|wg           удалить сервис полностью: настройки, клиенты, ключи (резервную копию — заранее)
+  {prog} setup awg|wg [--subnet --port --iface --endpoint --dns]   первичная настройка сервиса
+  {prog} update [check|install]  обновить панель и сервисы
+
+  --json  ответ в JSON     --lang ru|en  язык     -y  без вопросов""",
+    "web_off": "Веб-панель выключена.",
+    "web_not_set": "веб-панель ещё не настраивалась: {} web local | web public",
+    "web_status_off": "Веб-панель выключена. Включить: {0} web local (через SSH-туннель) или {0} web public (из интернета, HTTPS)",
+    "web_status": "Веб-панель: {}\n  адрес: {}\n  служба: {}",
+    "web_user": "  логин: {}",
+    "web_mode_local": "только с этого сервера (127.0.0.1)",
+    "web_mode_public": "из интернета (HTTPS)",
+    "web_tunnel": "  вход с вашего компьютера: ssh -L {}:127.0.0.1:{} root@СЕРВЕР, затем в браузере http://127.0.0.1:{}/{}/",
+    "web_fingerprint": "  отпечаток сертификата (SHA-256), сверьте в браузере при первом входе:\n  {}",
+    "web_hosts": "  панель отвечает на имена: {} (добавить: {} web public --host ИМЯ)",
+    "running": "работает",
+    "stopped": "остановлена",
     "setup_hint": "Настройте сервер: {} setup",
     # клиенты
     "q_nick": "Имя клиента (латиница, цифры, . _ -; Enter — назад, 0 — выход)",
@@ -143,7 +248,7 @@ RU = {
   setup                  установка и настройка сервера
                          [--subnet СЕТЬ] [--port N] [--iface ИНТЕРФЕЙС] [--endpoint АДРЕС]
                          [--dns DNS] [--qr yes|no] [--keepalive N] [--lang ru|en] [--force]{engine}
-  add ИМЯ                добавить клиента [--ip IP] [--dns DNS] [--keepalive N]
+  add ИМЯ                добавить клиента [--ip IP] [--dns DNS] [--keepalive N]{add_route}
   remove ИМЯ             удалить клиента
   list                   список клиентов
   show ИМЯ               конфиг и QR клиента [--conf|--qr]
@@ -154,16 +259,23 @@ RU = {
   status                 состояние службы, правил, сбора трафика{engine_cmd}{outbound}
   config list|get КЛЮЧ|set КЛЮЧ ЗНАЧЕНИЕ   настройки
   backup [ФАЙЛ]          резервная копия
-  restore ФАЙЛ           восстановление из копии
+  restore ФАЙЛ [--trust] восстановление из копии (--trust — разрешить свои команды PostUp в конфиге)
+  web [off|local|public|login|path]   веб-панель: состояние, выключить, только 127.0.0.1 (SSH-туннель),
+                         из интернета (HTTPS) [--port N] [--cert Ф --key Ф] [--host ИМЯ]; логин и пароль; новый адрес
+  web allow [add|remove|set IP…|clear]   с каких адресов открывается панель (пусто — с любых)
+  update [check|install] новая версия из релизов проекта: проверить, установить (подпись проверяется)
   restart | start | stop служба (restart и stop разрывают подключения)
   uninstall [--keep-data|--purge]   удалить пакет (без ключа спросит про данные)
 
 Ключи: --json  --lang ru|en  -y/--yes  -h/--help  --version
+  --check                проверить команду (аргументы и правила nft), ничего не меняя
 Коды возврата: 0 успех, 1 ошибка, 2 неверные аргументы, 3 сервер не настроен""",
     "help_outbound": """
   outbound [list]        outbound'ы каскада: исходящие туннели к выходным серверам
   outbound add ИМЯ --conf ФАЙЛ   добавить outbound по клиентскому конфигу wg/awg выходного сервера
-  outbound remove ИМЯ    удалить outbound""",
+  outbound remove ИМЯ    удалить outbound
+  outbound rename ИМЯ НОВОЕ   переименовать outbound (клиенты остаются за ним, туннель не перезапускается)
+  outbound geo ИМЯ КОД   задать страну outbound'а вручную (DE, NL…); auto — определять автоматически""",
     "ob_added": "Outbound {} добавлен: {}, {}, интерфейс {}.",
     "ob_removed": "Outbound {} удалён.",
     "ob_exists": "outbound {} уже есть",
@@ -177,7 +289,9 @@ RU = {
     "ob_no_ipv4": "в Address нет IPv4-адреса",
     "ob_dropped": "из конфига не взяты: {} (каскад сам задаёт маршруты, команды из конфига не выполняются)",
     "help_cascade": """
-  cascade [on|off]       каскад: клиенты выходят в интернет только через outbound'ы""",
+  cascade [on|off [--to direct|OUTBOUND]]
+                         каскад: клиенты выходят в интернет только через outbound'ы; при выключении
+                         клиентам с маршрутом cascade нужно новое место (--to, в терминале — вопрос)""",
     "st_cascade": "Каскад",
     "cascade_off": "выключен",
     "cascade_on_v": "включён, outbound'ов {}, поднято {}",
@@ -189,10 +303,10 @@ RU = {
     "cascade_turned_on": "Каскад включён: клиенты выходят в интернет только через outbound'ы.",
     "cascade_turned_off": "Каскад выключен: клиенты выходят в интернет напрямую.",
     "cascade_some_down": "outbound'ов не поднято: {}; их соединения блокируются (состояние: {} outbound list)",
-    "cascade_all_removed": "outbound'ов не осталось, каскад включён: клиенты заблокированы (выключить: {} cascade off)",
+    "ob_last_cascade": "{0} — последний outbound, а каскад включён: без outbound'ов клиенты каскада остались бы без интернета. Сначала выключите каскад: {1} cascade off (спросит, куда перевести клиентов)",
     "help_balancer": """
   balancer [ping|random|roundrobin|load]   режим выбора outbound'а для новых соединений""",
-    "cfg_probe_targets": "адреса проб outbound'ов каскада (1–4 IPv4, не адреса этого сервера)",
+    "cfg_probe_targets": "адреса проб outbound'ов каскада (1–4 IPv4 или имени хоста через запятую, не адреса этого сервера)",
     "bal_mode_ping": "по пингу (самый быстрый)",
     "bal_mode_random": "случайный",
     "bal_mode_roundrobin": "по кругу",
@@ -204,6 +318,7 @@ RU = {
     "bal_set": "Режим балансера: {}.",
     "bal_healed": "правила каскада пропали — возвращены",
     "bal_alive": "{}: снова жив",
+    "bal_targets": "адреса проб изменились: {} — проверяю outbound'ы заново",
     "bal_dead": "{}: мёртв, новые соединения — через другие outbound'ы",
     "bal_restart": "{}: давно мёртв — перезапуск его службы",
     "ob_alive": "жив",
@@ -230,7 +345,74 @@ RU = {
     "ob_kind_awg": "AmneziaWG",
     "ob_kind_wg": "WireGuard",
     "ob_down": "не запущен",
-    "ob_header": ["ИМЯ", "ИНТЕРФЕЙС", "ПРОТОКОЛ", "СЕРВЕР", "СОСТОЯНИЕ", "ПОДКЛЮЧЕНИЕ", "ПРИНЯТО", "ОТПРАВЛЕНО", "ДОБАВЛЕН"],
+    "ob_renamed": "Outbound {} переименован в {} (интерфейс {} тот же, туннель не перезапускался).",
+    "ob_renamed_clients": "Закреплённые клиенты ({}) остались за ним: {}",
+    "ob_rename_same": "новое имя совпадает со старым: {}",
+    "ob_geo_bad": "страна задаётся двухбуквенным кодом (DE, NL, FI) или auto: {}",
+    "ob_geo_set": "{}: страна {} (задана вручную)",
+    "ob_geo_auto": "{}: страна снова определяется автоматически (сервисы сейчас не ответили — повтор позже)",
+    "ob_geo_found": "{}: страна {} (определена по IP сервера)",
+    "ob_header": ["ИМЯ", "СТРАНА", "ИНТЕРФЕЙС", "ПРОТОКОЛ", "СЕРВЕР", "СОСТОЯНИЕ", "ПОДКЛЮЧЕНИЕ", "ПРИНЯТО", "ОТПРАВЛЕНО", "ДОБАВЛЕН"],
+    # маршрут клиента
+    "help_route": """
+  route [ИМЯ]            маршрут клиентов: настроенный и что действует сейчас
+  route ИМЯ [ИМЯ ...] cascade|direct|OUTBOUND [--fallback blocked|cascade|direct]
+                         сменить маршрут (несколько клиентов — всё или ничего); резерв — что делать,
+                         когда outbound клиента мёртв (по умолчанию blocked)
+  route ИМЯ [ИМЯ ...] --fallback blocked|cascade|direct   сменить только резерв""",
+    "help_add_route": "\n                         [--route cascade|direct|OUTBOUND] [--fallback blocked|cascade|direct]",
+    "route_header": ["КЛИЕНТ", "МАРШРУТ", "ПРИ ОТКАЗЕ", "СЕЙЧАС"],
+    "list_route": "МАРШРУТ",
+    "route_mode_cascade": "каскад",
+    "route_mode_direct": "напрямую",
+    "route_mode_direct_long": "напрямую (с адреса этого сервера)",
+    "route_mode_outbound": "outbound {}",
+    "route_fb_blocked": "заблокировать",
+    "route_fb_cascade": "каскад",
+    "route_fb_direct": "напрямую",
+    "route_now_blocked": "заблокирован",
+    "route_reason_cascade_off": "каскад выключен",
+    "route_reason_all_dead": "все outbound'ы мертвы",
+    "route_reason_outbound_dead": "резерв: {} мёртв",
+    "route_reason_outbound_missing": "резерв: {} нет",
+    "route_set": "Маршрут {}: {}.",
+    "route_set_fb": "Маршрут {}: {}, при отказе — {}.",
+    "route_now": "{}: сейчас {}",
+    "client_route": "Маршрут: {}",
+    "route_direct_warn": "{} выходит в интернет с адреса этого сервера, мимо каскада (NAT в интернет — правила сервера)",
+    "route_fallback_direct_warn": "при отказе {1} клиент {0} выйдет в интернет с адреса этого сервера",
+    "route_saved_inactive": "{}: каскад выключен, маршрут cascade действует, когда каскад включён; пока клиент выходит напрямую",
+    "route_cascade_off_note": "Каскад выключен: маршрут cascade действует, когда каскад включён (пока — напрямую).",
+    "route_client_ambiguous": "«{0}» — и клиент, и маршрут: непонятно, менять резерв или назначать маршрут. Для смены только резерва не указывайте его последним",
+    "route_ambiguous": "«{0}» — и маршрут, и имя outbound'а из прежней версии, выбрать одно из двух молча нельзя. Пересоздайте outbound {0} под другим именем (команды — в outbound list) и повторите",
+    "route_bad_value": "{} не годится как маршрут: cascade, direct или имя outbound'а",
+    "route_ob_not_found": "outbound {} не найден (есть: {})",
+    "route_fallback_needs_outbound": "резерв (--fallback) задаётся только клиенту, закреплённому за outbound'ом: {}",
+    "route_no_ipv4": "у клиента {} нет IPv4-адреса: его маршрут не действует",
+    "route_overlap": "адреса клиента {} пересекаются с адресами другого клиента с особым маршрутом: его маршрут не действует",
+    "route_plan_failed": "маршруты клиентов не прочитаны ({}): все клиенты — в общем потоке каскада",
+    "ob_name_reserved": "имя {} занято: cascade, direct и blocked — маршруты клиентов. Выберите другое",
+    "ob_pinned": "за outbound'ом {} закреплены клиенты: {}. Сначала смените их маршрут, например: {} route {} cascade",
+    "ob_pinned_n": "клиентов: {}",
+    "ob_reserved_legacy": "outbound {0} назван так же, как маршрут клиента: закрепить за ним клиента нельзя. Пересоздайте его под другим именем: cp {1} /root/ob.conf; {2} outbound remove {0}; {2} outbound add НОВОЕ_ИМЯ --conf /root/ob.conf",
+    "cascade_off_pinned_v": "выключен (балансер не работает), закреплённых за outbound'ами клиентов {} — для них правила стоят",
+    "cascade_no_rules_pinned": "правила не стоят, закреплённые клиенты могут выходить напрямую",
+    "cascade_routes_v": "клиенты: напрямую {}, через свой outbound {}",
+    "cascade_routes_blocked_v": "заблокировано {}",
+    "cascade_routes_fb_v": "на резерве {}",
+    "cascade_turned_on_direct": "клиентов с маршрутом direct: {}, они выходят напрямую, мимо каскада (сменить: {} route ИМЯ cascade)",
+    "cascade_turned_off_pinned": "Каскад выключен: балансер не работает; закреплённые за outbound'ами клиенты ({}) выходят через свои outbound'ы, остальные — напрямую.",
+    "cascade_off_need_to": "у клиентов ({}) маршрут cascade: укажите, куда их направить — {} cascade off --to direct|OUTBOUND (маршрут сменится насовсем)",
+    "cascade_off_q_to": "Клиентов с маршрутом cascade: {}. Куда их направить? Маршрут сменится насовсем.",
+    "cascade_off_moved": "Маршрут клиентов ({}) сменён на «{}».",
+    "q_number": "Номер",
+    # --check
+    "check_ok": "Проверка пройдена: {}; ничего не изменено.",
+    "check_nft_ok": "правила nft проверены (nft -c)",
+    "check_nft_none": "таблица каскада не нужна",
+    "check_nft_skipped": "правила nft не затрагиваются",
+    "check_nft_failed": "правила nft не прошли проверку: {}",
+    "check_unsupported": "--check не поддерживается для «{}» (поддерживают: {})",
     "help_engine": "\n                         [--engine kernel|userspace|build]",
     "config_header": ["КЛЮЧ", "ЗНАЧЕНИЕ", "ОПИСАНИЕ"],
     "cfg_lang": "язык: ru или en",
@@ -364,6 +546,111 @@ EN = {
     "started": "{} is running: {}:{}/udp, subnet {}, server {}",
     "service_failed": "service {} failed to start, see: journalctl -u {} -n 50",
     "setup_next": "Add a client: {} add NAME",
+    "restore_bad_value": "archive {}: invalid value ({}), nothing changed",
+    "restore_too_big": "archive {}: unpacked files exceed {} MB, nothing changed",
+    "restore_hooks": "archive {}: the server config contains foreign commands that would run as root:\n  {}\nNothing changed. If this is your archive and these are your commands: restore FILE --trust",
+    "restore_hooks_trusted": "restoring foreign server config commands (--trust):\n  {}",
+    # web panel
+    "q_web_intro": "Web control panel:",
+    "web_opt_off": "off (enable later: {0} web local | {0} web public)",
+    "web_opt_local": "from this server only, 127.0.0.1 — open it through an SSH tunnel (recommended)",
+    "web_opt_public": "from the internet — HTTPS only, at a secret address",
+    "q_web_mode": "Choice",
+    "q_web_port": "Panel TCP port",
+    "web_bad_port": "port {} is busy or invalid ({}–{})",
+    "q_web_user": "Panel login",
+    "q_web_password": "Panel password (at least {} characters, empty — generate): ",
+    "q_web_password2": "Again: ",
+    "web_weak_password": "the password must be {} to {} characters",
+    "web_first_login": "  the login and password are set on the first visit: open the address above",
+    "web_login_reset": "Login and password cleared: the panel will ask for new ones when opened next.",
+    "web_password_mismatch": "passwords do not match",
+    "web_bad_user": "login \"{}\": 3–32 characters, Latin letters, digits, . _ -",
+    "web_login_set": "Panel login: {}",
+    "web_password_generated": "Panel password: {}  — save it, it is not shown again",
+    "web_sessions_dropped": "All panel sessions have ended: sign in again.",
+    "installing_pkg": "Installing {}...",
+    "web_cert_found": "certbot certificates found — which one should the panel use:",
+    "web_cert_self": "self-signed (the browser will warn; compare the fingerprint)",
+    "q_web_cert": "Certificate",
+    "web_cert_pair": "both are needed: --cert FILE --key FILE",
+    "web_bad_cert": "certificate {} cannot be used: {}",
+    "web_bad_allow": "not an IP address or subnet: {} (e.g. 192.0.2.10 or 198.51.100.0/24)",
+    "web_allow_many": "too many addresses in the list: at most {}",
+    "web_allow_list": "The panel opens only from: {} (and always from 127.0.0.1, for an SSH tunnel).",
+    "web_allow_any": "The panel opens from any address.",
+    "web_bad_trial": "--trial: {1} to {2} seconds, got {0}",
+    "web_confirmed": "The new panel access settings are confirmed.",
+    "web_no_trial": "Nothing to confirm: no trial change is pending.",
+    "web_rolled_back": "The new panel settings were not confirmed in time; the previous ones are back.",
+    "update_never": "Updates have not been checked yet: {} update check",
+    "update_latest": "The latest version is installed: {}.",
+    "update_available": "Version {} is available ({} installed). What's new: {}\nInstall: {} update install",
+    "update_installing": "An update is being installed: journalctl -u {}",
+    "update_last_failed": "The update to {} failed, log: {}",
+    "update_done": "The update to {} is installed (log: {}).",
+    "update_started": "Installing {} in a separate service. Progress: journalctl -fu {}",
+    "update_check_failed": "could not get the latest version from GitHub: {}",
+    "update_download_failed": "could not download the update: {}",
+    "update_too_big": "update file too large: {}",
+    "update_not_newer": "nothing to update: {} installed, latest {}",
+    "update_unsigned": "release {} is not signed; installation cancelled",
+    "update_bad_signature": "the signature of release {} does not verify with the key in the package; installation cancelled",
+    "update_bad_sum": "the checksum of {} does not match the signed one; installation cancelled",
+    "update_no_asset": "release {} has no package {}",
+    "update_no_key": "this build has no release verification key; update the package manually",
+    "update_no_gpgv": "nothing to verify the signature with (neither gpgv nor sqv): apt install gpgv",
+    "update_busy": "an update is already being installed: journalctl -u {}",
+    "update_start_failed": "could not start the installation: {}",
+    "release_not_found": "the project releases have no version {}",
+    "install_deps_failed": "apt cannot install the dependencies: {}",
+    "no_space": "not enough space in {}: about {} MB needed, {} MB free",
+    "svc_not_configured": "not set up",
+    "svc_not_installed": "not installed",
+    "svc_installed": "{} is already installed",
+    "svc_configured": "{} is already set up",
+    "svc_not_installed_err": "{} is not installed: awg-manager-panel install first",
+    "svc_install_started": "{} {}: signature and checksums verified, enough space — installing (journalctl -u {})",
+    "svc_remove_started": "{}: removal is running in a separate service (journalctl -u {})",
+    "svc_removed": "{} removed together with its settings and clients (log: {})",
+    "svc_remove_failed": "{}: removal failed, log: {}",
+    "no_service": "no service selected or it is not installed",
+    "panel_installing": "The web panel is a separate package, awg-manager-panel: downloading {} from the project releases, checking the signature…",
+    "panel_install_failed": "the panel package did not install, log: {}",
+    "panel_not_installed": "The web panel is not installed. Enable it (the panel package installs itself): {0} web local | {0} web public",
+    "panel_not_installed_err": "the web panel is not installed: {} web local | web public",
+    "panel_already": "The web panel is already on and manages this service: {}",
+    "panel_install_later": "The panel was not installed: {}. The VPN is set up; install the panel later: {} web local",
+    "panel_enable_failed": "The panel did not start: {}. Enable it by hand: awg-manager-panel local | awg-manager-panel public",
+    "panel_help": """{prog} — web panel for awg-manager and wg-manager (one per server)
+
+  {prog}                         panel and services state
+  {prog} local [--port N]        enable: from the server only (SSH tunnel)
+  {prog} public [--port N] [--host NAME] [--cert F --key F]   enable from the internet (HTTPS)
+  {prog} off                     disable
+  {prog} login [--user NAME]     set the login and password (--reset — set on the first visit)
+  {prog} path                    new secret path
+  {prog} allow [add|remove|set ADDRESS…|clear]   access only from these addresses
+  {prog} renew                   reissue the own certificate
+  {prog} services                installed services
+  {prog} install awg|wg          install a service from the release (signature, disk space)
+  {prog} remove awg|wg           remove a service completely: settings, clients, keys (take a backup first)
+  {prog} setup awg|wg [--subnet --port --iface --endpoint --dns]   first-time setup of a service
+  {prog} update [check|install]  update the panel and the services
+
+  --json  JSON output     --lang ru|en  language     -y  no questions""",
+    "web_off": "The web panel is off.",
+    "web_not_set": "the web panel has not been set up yet: {} web local | web public",
+    "web_status_off": "The web panel is off. Enable: {0} web local (through an SSH tunnel) or {0} web public (from the internet, HTTPS)",
+    "web_status": "Web panel: {}\n  address: {}\n  service: {}",
+    "web_user": "  login: {}",
+    "web_mode_local": "from this server only (127.0.0.1)",
+    "web_mode_public": "from the internet (HTTPS)",
+    "web_tunnel": "  from your computer: ssh -L {}:127.0.0.1:{} root@SERVER, then open http://127.0.0.1:{}/{}/ in the browser",
+    "web_fingerprint": "  certificate fingerprint (SHA-256), compare it in the browser on the first visit:\n  {}",
+    "web_hosts": "  the panel answers to: {} (add one: {} web public --host NAME)",
+    "running": "running",
+    "stopped": "stopped",
     "setup_hint": "Configure the server: {} setup",
     "q_nick": "Client name (Latin letters, digits, . _ -; Enter to go back, 0 to exit)",
     "bad_nick": "Invalid name [{}]: Latin letters, digits, dot, hyphen and underscore only, up to 32 characters.",
@@ -449,7 +736,7 @@ Without a command: interactive menu.
   setup                  install and configure the server
                          [--subnet NET] [--port N] [--iface IFACE] [--endpoint ADDR]
                          [--dns DNS] [--qr yes|no] [--keepalive N] [--lang ru|en] [--force]{engine}
-  add NAME               add a client [--ip IP] [--dns DNS] [--keepalive N]
+  add NAME               add a client [--ip IP] [--dns DNS] [--keepalive N]{add_route}
   remove NAME            remove a client
   list                   list clients
   show NAME              a client's config and QR code [--conf|--qr]
@@ -460,16 +747,23 @@ Without a command: interactive menu.
   status                 service, rules and traffic collection state{engine_cmd}{outbound}
   config list|get KEY|set KEY VALUE   settings
   backup [FILE]          create a backup
-  restore FILE           restore from a backup
+  restore FILE [--trust] restore from a backup (--trust — allow your own PostUp commands in the config)
+  web [off|local|public|login|path]   web panel: status, turn off, 127.0.0.1 only (SSH tunnel),
+                         from the internet (HTTPS) [--port N] [--cert F --key F] [--host NAME]; login and password; new address
+  web allow [add|remove|set IP…|clear]   which addresses may open the panel (empty: any)
+  update [check|install] new version from the project releases: check, install (signature verified)
   restart | start | stop service (restart and stop drop connections)
   uninstall [--keep-data|--purge]   remove the package (asks about the data without a flag)
 
 Options: --json  --lang ru|en  -y/--yes  -h/--help  --version
+  --check                check a command (arguments and nft rules) without changing anything
 Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
     "help_outbound": """
   outbound [list]        cascade outbounds: outgoing tunnels to exit servers
   outbound add NAME --conf FILE   add an outbound from the exit server's wg/awg client config
-  outbound remove NAME   remove an outbound""",
+  outbound remove NAME   remove an outbound
+  outbound rename NAME NEW   rename an outbound (pinned clients stay, the tunnel is not restarted)
+  outbound geo NAME CC   set the outbound's country manually (DE, NL…); auto — detect automatically""",
     "ob_added": "Outbound {} added: {}, {}, interface {}.",
     "ob_removed": "Outbound {} removed.",
     "ob_exists": "outbound {} already exists",
@@ -483,7 +777,9 @@ Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
     "ob_no_ipv4": "Address has no IPv4 address",
     "ob_dropped": "not taken from the config: {} (the cascade sets routes itself, commands from the config are never run)",
     "help_cascade": """
-  cascade [on|off]       cascade: clients reach the internet only through outbounds""",
+  cascade [on|off [--to direct|OUTBOUND]]
+                         cascade: clients reach the internet only through outbounds; when turning it off,
+                         clients with the cascade route need a new place (--to, or a question in a terminal)""",
     "st_cascade": "Cascade",
     "cascade_off": "off",
     "cascade_on_v": "on, outbounds {}, up {}",
@@ -495,10 +791,10 @@ Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
     "cascade_turned_on": "Cascade is on: clients reach the internet only through outbounds.",
     "cascade_turned_off": "Cascade is off: clients reach the internet directly.",
     "cascade_some_down": "outbounds not up: {}; their connections are blocked (state: {} outbound list)",
-    "cascade_all_removed": "no outbounds left and the cascade is on: clients are blocked (turn off: {} cascade off)",
+    "ob_last_cascade": "{0} is the last outbound and the cascade is on: without outbounds the cascade clients would have no internet. Turn the cascade off first: {1} cascade off (it asks where to move the clients)",
     "help_balancer": """
   balancer [ping|random|roundrobin|load]   how an outbound is chosen for new connections""",
-    "cfg_probe_targets": "cascade outbound probe addresses (1–4 IPv4, not this server's addresses)",
+    "cfg_probe_targets": "cascade outbound probe addresses (1–4 IPv4 addresses or host names, comma-separated, not this server's addresses)",
     "bal_mode_ping": "by ping (fastest)",
     "bal_mode_random": "random",
     "bal_mode_roundrobin": "round robin",
@@ -510,6 +806,7 @@ Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
     "bal_set": "Balancer mode: {}.",
     "bal_healed": "cascade rules were gone — restored",
     "bal_alive": "{}: alive again",
+    "bal_targets": "probe addresses changed: {} — re-checking outbounds",
     "bal_dead": "{}: dead, new connections go through other outbounds",
     "bal_restart": "{}: dead for a while — restarting its service",
     "ob_alive": "alive",
@@ -536,7 +833,74 @@ Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
     "ob_kind_awg": "AmneziaWG",
     "ob_kind_wg": "WireGuard",
     "ob_down": "not running",
-    "ob_header": ["NAME", "INTERFACE", "PROTOCOL", "SERVER", "STATE", "HANDSHAKE", "RECEIVED", "SENT", "ADDED"],
+    "ob_renamed": "Outbound {} renamed to {} (same interface {}, the tunnel was not restarted).",
+    "ob_renamed_clients": "Pinned clients ({}) stay with it: {}",
+    "ob_rename_same": "the new name is the same as the old one: {}",
+    "ob_geo_bad": "the country is a two-letter code (DE, NL, FI) or auto: {}",
+    "ob_geo_set": "{}: country {} (set manually)",
+    "ob_geo_auto": "{}: the country is detected automatically again (the services did not answer — will retry later)",
+    "ob_geo_found": "{}: country {} (detected from the server IP)",
+    "ob_header": ["NAME", "COUNTRY", "INTERFACE", "PROTOCOL", "SERVER", "STATE", "HANDSHAKE", "RECEIVED", "SENT", "ADDED"],
+    # client route
+    "help_route": """
+  route [NAME]           client routes: configured and what is in effect now
+  route NAME [NAME ...] cascade|direct|OUTBOUND [--fallback blocked|cascade|direct]
+                         change the route (several clients: all or nothing); the fallback is what to do
+                         when the client's outbound is dead (blocked by default)
+  route NAME [NAME ...] --fallback blocked|cascade|direct   change only the fallback""",
+    "help_add_route": "\n                         [--route cascade|direct|OUTBOUND] [--fallback blocked|cascade|direct]",
+    "route_header": ["CLIENT", "ROUTE", "ON FAILURE", "NOW"],
+    "list_route": "ROUTE",
+    "route_mode_cascade": "cascade",
+    "route_mode_direct": "direct",
+    "route_mode_direct_long": "direct (from this server's address)",
+    "route_mode_outbound": "outbound {}",
+    "route_fb_blocked": "block",
+    "route_fb_cascade": "cascade",
+    "route_fb_direct": "direct",
+    "route_now_blocked": "blocked",
+    "route_reason_cascade_off": "cascade is off",
+    "route_reason_all_dead": "all outbounds are dead",
+    "route_reason_outbound_dead": "fallback: {} is dead",
+    "route_reason_outbound_missing": "fallback: {} is missing",
+    "route_set": "Route of {}: {}.",
+    "route_set_fb": "Route of {}: {}, on failure: {}.",
+    "route_now": "{}: now {}",
+    "client_route": "Route: {}",
+    "route_direct_warn": "{} reaches the internet from this server's address, bypassing the cascade (NAT to the internet is up to the server's rules)",
+    "route_fallback_direct_warn": "if {1} fails, client {0} will reach the internet from this server's address",
+    "route_saved_inactive": "{}: the cascade is off; the cascade route takes effect when it is on, until then the client goes out directly",
+    "route_cascade_off_note": "The cascade is off: the cascade route takes effect when it is on (until then: direct).",
+    "route_client_ambiguous": "\"{0}\" is both a client and a route: unclear whether to change the fallback or set the route. To change only the fallback, do not put it last",
+    "route_ambiguous": "\"{0}\" is both a route and the name of an outbound from an earlier version; picking one silently is not possible. Re-add outbound {0} under another name (see outbound list for the commands) and try again",
+    "route_bad_value": "{} is not a valid route: cascade, direct or an outbound name",
+    "route_ob_not_found": "outbound {} not found (available: {})",
+    "route_fallback_needs_outbound": "a fallback (--fallback) is only for a client pinned to an outbound: {}",
+    "route_no_ipv4": "client {} has no IPv4 address: its route has no effect",
+    "route_overlap": "client {} has addresses overlapping another client with a special route: its route has no effect",
+    "route_plan_failed": "client routes could not be read ({}): all clients use the common cascade flow",
+    "ob_name_reserved": "the name {} is taken: cascade, direct and blocked are client routes. Choose another one",
+    "ob_pinned": "clients are pinned to outbound {}: {}. Change their route first, for example: {} route {} cascade",
+    "ob_pinned_n": "clients: {}",
+    "ob_reserved_legacy": "outbound {0} has the same name as a client route, so no client can be pinned to it. Re-add it under another name: cp {1} /root/ob.conf; {2} outbound remove {0}; {2} outbound add NEW_NAME --conf /root/ob.conf",
+    "cascade_off_pinned_v": "off (the balancer is not running), clients pinned to outbounds: {}, their rules are in place",
+    "cascade_no_rules_pinned": "rules are not in place, pinned clients may go out directly",
+    "cascade_routes_v": "clients: direct {}, through their own outbound {}",
+    "cascade_routes_blocked_v": "blocked {}",
+    "cascade_routes_fb_v": "on fallback {}",
+    "cascade_turned_on_direct": "clients with the direct route: {}, they go out directly, bypassing the cascade (change: {} route NAME cascade)",
+    "cascade_turned_off_pinned": "Cascade is off: the balancer is not running; clients pinned to outbounds ({}) go through their outbounds, the rest go out directly.",
+    "cascade_off_need_to": "clients with the cascade route: {}; say where they should go: {} cascade off --to direct|OUTBOUND (the route changes permanently)",
+    "cascade_off_q_to": "Clients with the cascade route: {}. Where should they go? The route changes permanently.",
+    "cascade_off_moved": "Route of {} clients changed to \"{}\".",
+    "q_number": "Number",
+    # --check
+    "check_ok": "Check passed: {}; nothing was changed.",
+    "check_nft_ok": "nft rules verified (nft -c)",
+    "check_nft_none": "the cascade table is not needed",
+    "check_nft_skipped": "nft rules are not affected",
+    "check_nft_failed": "nft rules failed the check: {}",
+    "check_unsupported": "--check is not supported for \"{}\" (supported: {})",
     "help_engine": "\n                         [--engine kernel|userspace|build]",
     "config_header": ["KEY", "VALUE", "DESCRIPTION"],
     "cfg_lang": "language: ru or en",

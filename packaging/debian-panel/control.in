@@ -1,0 +1,15 @@
+Package: @PKG@
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: @MAINTAINER@
+Section: net
+Priority: optional
+Depends: @DEPENDS@
+Suggests: awg-manager | wg-manager, certbot
+Homepage: @HOMEPAGE@
+Description: web panel for awg-manager and wg-manager
+ One web panel per server for the AmneziaWG (awg-manager) and WireGuard
+ (wg-manager) servers: clients, configs and QR codes, traffic, cascade,
+ backups and updates. Can install either service from the signed release.
+ Runs as an unprivileged user; root actions go through a socket helper
+ with a closed list of operations. Everything lives in /opt/@PKG@.

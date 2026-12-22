@@ -16,8 +16,10 @@
 скорость неизвестна (интерфейс ещё не поднят, первый замер) — средняя доля. Доля одного — не больше LOAD_CAP
 равных: скорость показывает трафик, а не загруженность, и медленный выход, упёршийся в потолок, иначе
 выглядел бы свободным и забирал почти всё.
-Каждый проход: состояние в файл, затем, если изменились, выбор и набор dead одной транзакцией nft (TCP мёртвых рвётся сбросом),
-записи UDP/ICMP мёртвых удаляются из conntrack — потоки уходят на живые; правила каскада проверяются и
+Каждый проход: состояние в файл, затем, если изменились, выбор, набор dead и группы маршрутов клиентов одной
+транзакцией nft (TCP мёртвых рвётся сбросом), записи UDP/ICMP мёртвых удаляются из conntrack — потоки уходят на
+живые. Ожил outbound, за которым закреплены клиенты: их новые соединения снова идут через него, а открытые на
+резерве доживают там, где открылись (conntrack не трогается). Правила каскада проверяются и
 возвращаются (nft flush, systemd-networkd снимает чужие ip rule). Запись в nft — под общей блокировкой без
 ожидания: идёт команда — проход ничего не пишет. Мёртвый дольше RESTART_AFTER — перезапуск его службы
 (пропавший интерфейс, сменившийся адрес Endpoint-домена), не чаще RESTART_EVERY.
@@ -30,12 +32,13 @@ import os
 import random
 import re
 import select
+import signal
 import socket
 import struct
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import cascade, netutil, obstate, outbound, system, ui
+from . import cascade, geo, netutil, obstate, outbound, system, ui
 from .i18n import t
 from .util import Fail, atomic_write, run
 
@@ -56,6 +59,8 @@ RESTART_EVERY = 300
 SO_MARK = 36                    # socket.SO_MARK есть не во всех сборках Python
 SOL_RAW, ICMP_FILTER = 255, 1   # фильтр типов ICMP у raw-сокета: только echo reply
 DEFAULT_TARGETS = "1.1.1.1,8.8.8.8"
+RESOLVE_EVERY = 300             # имена хостов в адресах проб: переразрешать раз в столько секунд
+HOST = re.compile(r"(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))*\.[a-z][a-z0-9-]{0,62}(?<!-)")
 
 
 def targets(ctx) -> list:
@@ -66,18 +71,59 @@ def local_addresses() -> set:
     return set(re.findall(r"\binet ([0-9.]+)/", run(["ip", "-4", "-o", "addr", "show"], check=False) or ""))
 
 
+def bad_target_ip(x: str, local=()) -> bool:
+    """Свои адреса сервера и loopback ответили бы мимо туннеля; широковещательные, мультикаст, служебные —
+    не ответят никогда. Частные можно: бывают сети за выходом."""
+    ip = ipaddress.IPv4Address(x)
+    return (x in local or ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local
+            or ip.is_reserved or ip == ipaddress.IPv4Address("255.255.255.255"))
+
+
 def parse_targets(value: str, local=()):
-    """1–4 IPv4 без повторов, иначе None. Нельзя: свои адреса сервера и loopback — ответили бы мимо туннеля;
-    широковещательные, мультикаст, служебные — не ответят никогда. Частные можно: бывают сети за выходом."""
-    d = netutil.parse_dns(value)
+    """1–4 адреса без повторов: IPv4 или имя хоста (example.com), иначе None. Имя разрешается позже, в службе."""
+    d = []
+    for x in (p for p in re.split(r"[,\s]+", (value or "").strip().lower()) if p):
+        ip = netutil.parse_ipv4(x)
+        if ip is not None:
+            if bad_target_ip(str(ip), local):
+                return None
+            d.append(str(ip))
+        elif HOST.fullmatch(x):
+            d.append(x)
+        else:
+            return None
     if not d or len(d) > 4 or len(set(d)) != len(d):
         return None
-    for x in d:
-        ip = ipaddress.IPv4Address(x)
-        if (x in local or ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local
-                or ip.is_reserved or ip == ipaddress.IPv4Address("255.255.255.255")):
-            return None
     return d
+
+
+_resolved = {}                  # имя → (время, [IPv4]): последний удачный ответ держится и при сбое DNS
+
+
+def resolve_targets(tgts, local=None, now=None) -> list:
+    """Адреса проб → IPv4 для пинга. Имена разрешаются системным резолвером сервера раз в RESOLVE_EVERY;
+    не разрешилось — берётся прошлый ответ, если был; адреса самого сервера и служебные отбрасываются."""
+    now = time.monotonic() if now is None else now
+    out = []
+    for tg in tgts:
+        if netutil.parse_ipv4(tg) is not None:
+            out.append(tg)
+            continue
+        at, ips = _resolved.get(tg, (None, []))
+        if at is None or now - at >= RESOLVE_EVERY:
+            try:
+                got = sorted({a[4][0] for a in socket.getaddrinfo(tg, None, socket.AF_INET, socket.SOCK_RAW)})
+                if local is None:
+                    local = local_addresses()
+                got = [a for a in got if not bad_target_ip(a, local)][:2]
+                if got:
+                    ips = got
+            except OSError:
+                pass                                # DNS недоступен — остаётся прошлый ответ
+            _resolved[tg] = (now, ips)
+        out.extend(ips)
+    # ни одно имя не разрешилось и IPv4 не задано: пробовать адреса по умолчанию, а не объявить мёртвыми все
+    return list(dict.fromkeys(out)) or DEFAULT_TARGETS.split(",")
 
 
 # ---------- пробы ----------
@@ -170,6 +216,8 @@ class Observer:
         self.last_err = None
         self.pass_s = 0.0
         self.best, self.best_since = None, 0.0     # самый быстрый (применяется в режиме ping)
+        self.tg_seen = None         # адреса проб прошлого прохода: сменились — живость решает первая же проба
+        self.wake = False           # SIGUSR1 (config set probe_targets): проход сразу, не дожидаясь паузы
         for n, v in obstate.read(ctx, fresh=False).items():   # после перезапуска службы — прежнее жив/мёртв
             if isinstance(v.get("alive"), bool):
                 self._new(n, v.get("key"))["alive"] = v["alive"]
@@ -192,6 +240,8 @@ class Observer:
 
     def update(self, n, key, up, ms, via, now):
         s = self.st.get(n)
+        if s is not None and s["key"] != key and str(s["key"]).split("|", 1)[-1] == key:
+            s["key"] = key                          # подпись до 0.3 (с именем) — тот же outbound
         if s is None or s["key"] != key:            # новый или удалён и добавлен заново с тем же номером
             s = self._new(n, key)
         was = s["alive"]
@@ -210,7 +260,7 @@ class Observer:
                 # (провал пробы среднее не трогает)
                 avg = ms if s["avg"] is None or s["avg_via"] != via else EWMA * ms + (1 - EWMA) * s["avg"]
                 s.update(ok=s["ok"] + 1, fail=0, ms=round(ms, 1), via=via, avg=round(avg, 1), avg_via=via)
-            if was is None:
+            if was is None or s.pop("recheck", False):     # новый или сменились адреса проб — сразу по пробе
                 s["alive"] = ms is not None
             elif was and s["fail"] >= FAIL_N:
                 s["alive"] = False
@@ -337,14 +387,22 @@ class Observer:
         for n in set(self.st) - set(ids):
             del self.st[n]
             self.flush.discard(n)
-        tg = targets(self.ctx)
+        conf_tg = targets(self.ctx)
+        if self.tg_seen is not None and conf_tg != self.tg_seen:
+            for s in self.st.values():              # новые адреса: прежние подряд-счётчики к ним не относятся
+                s.update(recheck=True, fail=0, ok=0)
+            self.log("bal_targets", ", ".join(conf_tg))
+        self.tg_seen = conf_tg
+        tg = resolve_targets(conf_tg)
         live = outbound.states(self.ctx) if ids else {}
         up = {n for n in ids if f"ob{n}" in live}
         res = list(pool.map(lambda n: probe(n, tg) if n in up else (None, None), ids))
         for n, (ms, via) in zip(ids, res, strict=True):
-            self.update(n, "|".join(rows[n]), n in up, ms, via, now)
+            self.update(n, "|".join(rows[n][1:]), n in up, ms, via, now)   # без имени: переименование — тот же outbound
             v = live.get(f"ob{n}")
             self.traffic(n, v["rx"] + v["tx"] if v else None, now)
+        if getattr(self, "gpool", None):
+            self.geo_check(ids, rows, self.gpool)
         mode = obstate.mode(self.ctx)
         pick = self.choose(ids, mode, now)
         self.pass_s = time.monotonic() - t0
@@ -352,9 +410,31 @@ class Observer:
         self.write_rules(ids, pick, mode)
         self.restart_dead(now)
 
+    def geo_check(self, ids, rows, gpool):
+        """Страна outbound'а без страны — в фоне (после restore или если при add сервисы не ответили)."""
+        try:
+            d = geo.read(self.ctx)
+        except Exception:                           # noqa: BLE001 — флаг не важнее проб
+            return
+        for n in ids:
+            name, endpoint = rows[n][0], rows[n][1]
+            if n not in self.geo_busy and geo.due(d.get(name), endpoint, name):
+                self.geo_busy.add(n)
+                gpool.submit(self._geo_one, n, name, endpoint)
+
+    def _geo_one(self, n, name, endpoint):
+        try:
+            geo.detect(self.ctx, name, endpoint)
+        except Exception:                           # noqa: BLE001
+            pass
+        finally:
+            self.geo_busy.discard(n)
+
     def loop(self):
+        self.geo_busy = set()
+        self.gpool = ThreadPoolExecutor(max_workers=2)
         with ThreadPoolExecutor(max_workers=outbound.MAX_ID) as pool:
-            while cascade.enabled(self.ctx):
+            while cascade.active(self.ctx):         # каскад включён или есть закреплённые клиенты
                 t0 = time.monotonic()
                 try:
                     self.step(pool)
@@ -364,13 +444,20 @@ class Observer:
                     if msg != self.last_err:        # одна строка на ошибку, без повторов каждые 5 с
                         print(msg, flush=True)
                         self.last_err = msg
-                time.sleep(max(1.0, obstate.INTERVAL - (time.monotonic() - t0)))
+                until = time.monotonic() + max(1.0, obstate.INTERVAL - (time.monotonic() - t0))
+                while not self.wake and time.monotonic() < until:
+                    time.sleep(0.2)
+                self.wake = False
 
 
 def serve(ctx):
     """ExecStart службы наблюдателя."""
-    if cascade.enabled(ctx) and ctx.configured():
-        Observer(ctx).loop()
+    obs = None
+    # обработчик — до любой работы: SIGUSR1 по умолчанию завершил бы процесс
+    signal.signal(signal.SIGUSR1, lambda *_: obs and setattr(obs, "wake", True))
+    if cascade.active(ctx) and ctx.configured():
+        obs = Observer(ctx)
+        obs.loop()
 
 
 # ---------- команда balancer ----------
@@ -386,12 +473,16 @@ def show(ctx):
 
 def set_mode(ctx, m):
     ctx.require_configured()
+    if ui.check_mode():
+        ui.check_report(cascade.stage(ctx, check=True, mode=m) if cascade.active(ctx) else "skipped")
+        return
+    if cascade.active(ctx):
+        cascade.stage(ctx, mode=m)              # новый выбор сразу, не дожидаясь прохода наблюдателя; до записи настройки
     c = ctx.config()
     c["balancer"] = m
     ctx.save_config(c)
-    if cascade.enabled(ctx):
-        cascade.apply(ctx, firewall=False)      # новый выбор сразу, не дожидаясь прохода наблюдателя
     if ui.json_mode():
         ui.emit_json({"ok": True, "balancer": m})
     else:
         ui.say("bal_set", t("bal_mode_" + m))
+

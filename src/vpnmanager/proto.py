@@ -67,3 +67,9 @@ AWG = Proto(
 )
 
 PROTOS = {"wg": WG, "awg": AWG}
+
+# веб-панель — отдельный пакет: управляет любым установленным из PROTOS
+PANEL = Proto(
+    name="panel", package="awg-manager-panel", title="Panel", iface="",
+    obfuscation=False, bundled_bins=False, legacy_dir="", legacy_unit="", nft_prefix="",
+)

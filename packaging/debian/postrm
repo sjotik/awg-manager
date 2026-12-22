@@ -17,6 +17,10 @@ case "$1" in
                 echo "@PKG@: could not save a backup to /root, data kept in /opt/@PKG@" >&2
             fi
         fi
+        # отметка Persistent-таймера сбора трафика: systemd её сам не удаляет
+        rm -f /var/lib/systemd/timers/stamp-@PKG@-collect.timer
+        # пустой каталог сокетов движка amneziawg-go (если остался)
+        rmdir /run/amneziawg 2>/dev/null || true
         systemctl daemon-reload >/dev/null 2>&1 || true
         ;;
 esac
