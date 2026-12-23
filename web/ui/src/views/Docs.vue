@@ -10,7 +10,13 @@ import en from '@docs/panel.en.md?raw'
 const imgs = import.meta.glob('@docs/img/*.webp', { eager: true, query: '?url', import: 'default' })
 const byName = Object.fromEntries(Object.entries(imgs).map(([k, v]) => [k.split('/').pop(), v]))
 const img = (src) => byName[src.split('/').pop()] || src
-const doc = computed(() => render((prefs.lang === 'en' ? en : ru).replace(/awg-manager(?![-\w)])/g, session.package || 'awg-manager'), img))
+// <!-- awg --> … <!-- /awg -->: AmneziaWG-only parts (cascade, engine), hidden while WireGuard is open
+const AWG_ONLY = /^<!-- awg -->\n[\s\S]*?^<!-- \/awg -->\n?/gm
+const MARKS = /^<!-- \/?awg -->\n?/gm
+const scoped = (src) => (session.cascade ? src : src.replace(AWG_ONLY, '')).replace(MARKS, '')
+// the command name follows the open service; "(`awg-manager`)" names the AmneziaWG package itself and stays
+const PKG = /(?<!\(`)awg-manager(?![-\w)])/g
+const doc = computed(() => render(scoped(prefs.lang === 'en' ? en : ru).replace(PKG, session.package || 'awg-manager'), img))
 const body = ref(null)
 const zoomed = ref(null)
 function jump(id) { document.getElementById('doc-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }

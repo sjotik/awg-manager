@@ -2,18 +2,30 @@
 
 **English** · [Русский](README.md)
 
-A terminal utility for your own WireGuard or AmneziaWG VPN server. It installs on top of plain `wg` / `amneziawg` and adds a manager that makes it easy to add clients and keep track of how much traffic each of them uses.
+A manager for your own WireGuard and AmneziaWG VPN server. It installs as a .deb package on top of the stock `wg` / `amneziawg`: answer a few questions and the server is up. A client is added with one command or a couple of clicks, the config and QR code are ready right away, and traffic is counted per client and per month.
 
-Install the .deb package, answer a few questions, and the server is up. A client is added with one command, the config and QR code are printed right away, and traffic is counted per month.
+It works as a terminal utility (commands and a menu, `--json` output for scripts) and, optionally, through a web panel, one per server for both services.
 
-`awg-manager` also has a [cascade](#cascade): clients reach the internet not from this server but through other VPN servers, either through the fastest one or spread across them by load.
+![Web panel](docs/img/en-readme.webp)
 
-| Package | Protocol | Architectures |
+## What it does
+
+- **Clients**: add, rename, issue new keys, remove; the config and QR in the terminal, in the panel or as a `.conf` file. Adding and removing never drops the others' connections.
+- **Traffic**: downloaded and uploaded per client for each calendar month, history in SQLite, kept across restarts and reboots.
+- **[Cascade](#cascade)** (AmneziaWG): clients reach the internet through other VPN servers, the fastest, random, round robin or by load; each client can be pinned to its own exit or sent direct. Dead exits are taken out automatically, without leaking the server's address.
+- **[Engines](#amneziawg-engines)** for AmneziaWG: a kernel module via DKMS (faster) or userspace (works everywhere, LXC included).
+- **[Firewall](#firewall)**: ufw and firewalld are configured automatically; other nftables/iptables rules are left alone but checked for conflicts.
+- **[Migration](#migrating-an-existing-setup)** of a running `wg-quick` / `awg-quick` server, with rollback.
+- **Backups** and restore; **updates** from the project releases with signature checks, on command only.
+- **[Web panel](#web-panel)** (optional): all of the above in a browser, installing and setting up services, switching between AmneziaWG and WireGuard, access through an SSH tunnel only or from the internet over HTTPS, with an IP allow list.
+
+| Package | What it is | Architectures |
 |---|---|---|
-| `awg-manager` | [AmneziaWG](https://github.com/amnezia-vpn) — WireGuard with obfuscation against signature-based blocking | amd64, arm64 |
+| `awg-manager` | [AmneziaWG](https://github.com/amnezia-vpn) — WireGuard with obfuscation against signature-based blocking; cascade and engines | amd64, arm64 |
 | `wg-manager` | plain WireGuard | all |
+| `awg-manager-panel` | the web panel for both services | all |
 
-The packages are independent and can be installed on the same server: each has its own interface (`awg0` / `wg0`), port, subnet and directory.
+The services are independent and can be installed on the same server: each has its own interface (`awg0` / `wg0`), port, subnet and directory. The panel is optional: without it everything is available in the terminal.
 
 ## Supported systems
 
@@ -27,7 +39,7 @@ Download the package for your architecture and the `SHA256SUMS` file from [Relea
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-sudo apt install ./awg-manager_0.2.0_amd64.deb
+sudo apt install ./awg-manager_*_amd64.deb
 sudo awg-manager setup
 ```
 
@@ -42,7 +54,7 @@ sudo awg-manager setup --port 443 --subnet 10.8.0.0/24 --endpoint vpn.example.co
 The web panel is a separate package, `awg-manager-panel`, one per server for both services. Install in either order:
 
 - **service first**: at the end of `setup` you are asked "Web panel: no / local / from the internet" — if you choose the panel, its package of the same version is downloaded from the release and installed (signature and checksum are verified);
-- **panel first**: `sudo apt install ./awg-manager-panel_0.3.0_all.deb` — the installer asks where to open the panel (127.0.0.1 or the internet) and the port, enables it and prints the address; without a terminal — from the internet on port 12345. Then install and set up AmneziaWG, WireGuard or both in the panel (Server → Services). The signature, checksums and free disk space are checked before installing.
+- **panel first**: `sudo apt install ./awg-manager-panel_*_all.deb` — the installer asks where to open the panel (127.0.0.1 or the internet) and the port, enables it and prints the address; without a terminal — from the internet on port 12345. Then install and set up AmneziaWG, WireGuard or both in the panel (Server → Services). The signature, checksums and free disk space are checked before installing.
 
 ## Managing clients
 
@@ -60,7 +72,7 @@ Adding and removing clients does not drop other clients' connections. Run `awg-m
 
 ## Web panel
 
-The same can be done in a browser: clients with QR codes, routes, the cascade and balancer, traffic, settings and backups. The panel is a separate package, `awg-manager-panel`; with both services installed you switch between them at the top of the side menu. Panel commands:
+The same can be done in a browser: clients with QR codes, routes, the cascade and balancer, monthly traffic, settings, backups and updates. The panel is a separate package, `awg-manager-panel`, one per server: it installs and sets up a missing service from the release, and with both installed you switch between them at the top of the side menu. Removing a service from the panel requires the panel password; installs, updates and removals run one at a time. Panel commands:
 
 ```bash
 awg-manager-panel                      # status: mode, address, certificate fingerprint, services
@@ -226,29 +238,7 @@ Outside `/opt` there is only the `/usr/bin/awg-manager` link, systemd units (`aw
 
 ## Building
 
-Requires Docker. AmneziaWG versions are pinned in `build/binaries.sh` and `build/kmod-src.sh`.
-
-```bash
-build/build.sh              # all packages into dist/
-build/build.sh awg amd64    # a single package (wg | awg ARCH | panel)
-```
-
-- `amneziawg-go` is built statically (Go, `CGO_ENABLED=0`) and `awg` statically with musl, so the same binaries run on every supported system.
-- Only the kernel module sources go into the package; the module itself is built on the server.
-
-### Release signing
-
-`update install` installs only releases signed with `SHA256SUMS.asc`. The key is a piece of text (keep it in a password manager together with its password); nothing stays on disk, gpg runs in a temporary container.
-
-```bash
-build/release-key.sh          # once: asks for a password, prints the key text; the public part goes to packaging/release-key.gpg
-build/release-sign.sh v0.3.0  # after the release is published: asks for the key text and password, signs, uploads the .asc
-build/release-sign.sh v0.3.0 "$KEY" "$PASSWORD"   # the same without questions: key and password as arguments
-```
-
-### Kernel module patch
-
-`build/kmod-patches/` contains the fix from [PR #265](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/pull/265) (issue [#259](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/issues/259)). Without it the module does not build on Ubuntu 7.0.0-38 kernels (HWE for 24.04, 26.04) and Proxmox 7.0.14. Applied patches are listed in `/opt/awg-manager/kmod/VERSION`. Once the fix lands in an AmneziaWG release, the patch should be dropped.
+Building the packages from source, release signing and the kernel module patch: [docs/building.en.md](docs/building.en.md).
 
 ## License
 
