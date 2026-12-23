@@ -33,7 +33,7 @@ srv "apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get 
 PV=$(srv "dpkg-query -W -f='\${Version}' $PKG")
 KMV=$(srv "sed -n 's/^PACKAGE_VERSION=\"\\?\\([^\"]*\\)\"\\?\$/\\1/p' $ROOT/kmod/dkms.conf")
 KMV1=$KMV.1; KMV2=$KMV.2
-check "версии пакета ($PV) и исходников модуля (${KMV:-?}) прочитаны из пакета" bash -c "[[ -n '$PV' && '$KMV' =~ ^[0-9]+(\.[0-9]+)+\$ ]]"
+check "версии пакета ($PV) и исходников модуля (${KMV:-?}) прочитаны из пакета" bash -c "[[ -n '$PV' && '$KMV' =~ ^[0-9]+(\.[0-9]+)+(-[0-9]+)?\$ ]]"
 SETUP="--lang ru --subnet 10.66.66.0/24 --port 51888 --iface eth0 --endpoint $SRV_IP --dns 1.1.1.1 --qr no"
 
 # ======================================================================

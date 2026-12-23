@@ -1,5 +1,5 @@
-# Тег vX.Y.Z (или запуск вручную): пакеты под amd64 и arm64, тесты на собранных пакетах по всей матрице
-# Debian 12/13, Ubuntu 22.04/24.04; публикация в Releases только если всё прошло.
+# Tag vX.Y.Z (or a manual run): packages for amd64 and arm64 plus the panel, tests on the built packages
+# across Debian 12/13 and Ubuntu 22.04/24.04; published to Releases only if everything passed.
 name: release
 
 on:
@@ -25,7 +25,7 @@ jobs:
           build/binaries.sh ${{ matrix.arch }}
           build/kmod-src.sh
           build/build.sh awg ${{ matrix.arch }}
-          [ "${{ matrix.arch }}" = amd64 ] && build/build.sh wg || true
+          if [ "${{ matrix.arch }}" = amd64 ]; then build/build.sh wg; build/build.sh panel; fi
       - uses: actions/upload-artifact@v4
         with:
           name: packages-${{ matrix.arch }}
@@ -57,6 +57,8 @@ jobs:
           name: awg-bin-${{ matrix.arch }}
           path: build/out/awg-${{ matrix.arch }}/
       - run: chmod +x build/out/awg-${{ matrix.arch }}/*
+      - name: test image tag
+        run: echo "IMAGE=vpnm-server:$(echo '${{ matrix.os }}' | tr ':/' '--')" >> "$GITHUB_ENV"
       - name: main
         run: tests/run_tests.sh ${{ matrix.proto }} ${{ matrix.os }}
       - name: maintenance
@@ -73,15 +75,28 @@ jobs:
         if: matrix.proto == 'awg'
         timeout-minutes: 25
         run: |
-          sudo modprobe -a wireguard sch_netem   # выход ob3 стенда — WireGuard в ядре; задержки — tc netem
+          sudo modprobe -a wireguard sch_netem   # exit ob3 of the bed is kernel WireGuard; delays via tc netem
           tests/cascade_tests.sh ${{ matrix.os }}
       - name: kernel module (container)
         if: matrix.proto == 'awg'
         run: tests/kmod_tests.sh ${{ matrix.os }}
+      # the images come from the main suite above (tests/env.sh up)
+      - name: panel access
+        run: tests/web_tests.sh ${{ matrix.proto }} "$IMAGE"
+      - name: updates
+        run: tests/update_tests.sh ${{ matrix.proto }} "$IMAGE"
+      - name: traffic accounting
+        run: tests/collect_tests.sh ${{ matrix.proto }}
+      - name: panel package, both services
+        if: matrix.proto == 'awg'
+        run: tests/panel_tests.sh "$IMAGE"
+      - name: two services on one server
+        if: matrix.proto == 'awg'
+        run: tests/coexist_tests.sh "$IMAGE"
 
-  # модуль ядра по-настоящему: Debian — в виртуальной машине (KVM), Ubuntu — прямо на раннере
-  # (раннер GitHub — сама виртуальная машина со своим ядром). Debian arm64 не проверяется:
-  # на arm64-раннерах нет KVM, а без него ВМ слишком медленная.
+  # the real kernel module: Debian in a virtual machine (KVM), Ubuntu right on the runner (a GitHub runner
+  # is itself a VM with its own kernel). Debian arm64 is not covered: arm64 runners have no KVM, and a VM
+  # without it is too slow.
   kmod-vm:
     needs: build
     strategy:
@@ -144,7 +159,7 @@ jobs:
           path: dist/
           merge-multiple: true
       - name: checksums
-        run: cd dist && rm -f *.sha256 && sha256sum *.deb > SHA256SUMS
+        run: cd dist && rm -f -- *.sha256 && sha256sum -- *.deb > SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: |

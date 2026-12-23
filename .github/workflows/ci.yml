@@ -1,5 +1,5 @@
-# Каждый push и pull request: линтеры, сборка пакетов, полный набор тестов на Debian 13 amd64,
-# модуль ядра AmneziaWG — в контейнере и в виртуальной машине Debian 13 (KVM).
+# Every push and pull request: linters, package build (services and panel), the full test set on
+# Debian 13 amd64, the AmneziaWG kernel module in a container and in a Debian 13 virtual machine (KVM).
 name: ci
 
 on:
@@ -46,6 +46,7 @@ jobs:
           [ -x build/out/awg-amd64/awg ] || build/binaries.sh amd64
           build/build.sh wg
           build/build.sh awg amd64
+          build/build.sh panel
       - name: main
         run: tests/run_tests.sh ${{ matrix.proto }} debian:trixie
       - name: maintenance
@@ -61,6 +62,19 @@ jobs:
       - name: kernel module (container)
         if: matrix.proto == 'awg'
         run: tests/kmod_tests.sh debian:trixie
+      # the image comes from the main suite above (tests/env.sh up)
+      - name: panel access
+        run: tests/web_tests.sh ${{ matrix.proto }}
+      - name: updates
+        run: tests/update_tests.sh ${{ matrix.proto }}
+      - name: traffic accounting
+        run: tests/collect_tests.sh ${{ matrix.proto }}
+      - name: panel package, both services
+        if: matrix.proto == 'awg'
+        run: tests/panel_tests.sh
+      - name: two services on one server
+        if: matrix.proto == 'awg'
+        run: tests/coexist_tests.sh
 
   kmod-vm:
     needs: lint
