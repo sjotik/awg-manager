@@ -22,7 +22,7 @@ check(){ local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi;
 eq()   { [[ "$1" == "$2" ]] && ok "$3" || bad "$3" "ожидалось: [$2], получено: [$1]"; }
 section(){ printf '\n\033[1m== %s\033[0m\n' "$1"; }
 srv()  { docker exec -i vpnt-server bash -c "$1"; }
-installed() { docker exec vpnt-server dpkg-query -W -f='${Status}' "$PKG" 2>/dev/null | grep -q "install ok installed"; }
+installed() { grep -q "install ok installed" <<< "$(docker exec vpnt-server dpkg-query -W -f='${Status}' "$PKG" 2>/dev/null)"; }
 export -f installed; export PKG     # installed is also called inside bash -c in checks
 install_pkg() { srv "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $DEB_IN >/dev/null 2>&1"; }
 PANEL=awg-manager-panel

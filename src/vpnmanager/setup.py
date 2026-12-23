@@ -1,5 +1,6 @@
 """setup command: a new server."""
 
+import contextlib
 import os
 import secrets
 import shutil
@@ -7,10 +8,10 @@ import subprocess
 import tempfile
 import time
 
-from . import cascade, engine as engine_mod, firewall, i18n, kmod, netutil, system, ui
+from . import cascade, firewall, i18n, kmod, limits, netutil, system, ui
+from . import engine as engine_mod
 from .conf import normalize
 from .i18n import t
-from . import limits
 from .store import DEFAULT_CONFIG
 from .util import EXIT_USAGE, Fail, atomic_write, run, write_tar
 
@@ -21,6 +22,7 @@ OBF_JUNK = {"jc": "4", "jmin": "40", "jmax": "70"}
 S_RANGE = (15, 150)
 S_FORBIDDEN_GAP = 56
 H_RANGE = (5, 2147483647)
+H_COUNT = 4                     # H1-H4
 GO_REPO = "https://github.com/amnezia-vpn/amneziawg-go"
 GO_BUILD_PKGS = ("git", "golang-go", "ca-certificates")
 
@@ -35,7 +37,7 @@ def gen_obfuscation() -> dict:
     while s1 + S_FORBIDDEN_GAP == s2:
         s2 = _rand(*S_RANGE)
     hs = set()
-    while len(hs) < 4:
+    while len(hs) < H_COUNT:
         hs.add(_rand(*H_RANGE))
     h = list(hs)
     secrets.SystemRandom().shuffle(h)
@@ -220,8 +222,8 @@ def build_amneziawg_go(ctx):
         if need:
             ui.say("removing_build_pkgs", " ".join(need))
             env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
-            subprocess.run(["apt-get", "purge", "-y", "-qq", *need], env=env, capture_output=True)
-            subprocess.run(["apt-get", "autoremove", "-y", "-qq"], env=env, capture_output=True)
+            subprocess.run(["apt-get", "purge", "-y", "-qq", *need], env=env, capture_output=True, check=False)
+            subprocess.run(["apt-get", "autoremove", "-y", "-qq"], env=env, capture_output=True, check=False)
 
 
 def setup(ctx, a):
@@ -243,10 +245,8 @@ def setup(ctx, a):
 
     if prm["qr"] and not shutil.which("qrencode"):
         ui.say("installing_qrencode")
-        try:
+        with contextlib.suppress(subprocess.CalledProcessError):
             system.apt_install("qrencode")
-        except subprocess.CalledProcessError:
-            pass
     if p.bundled_bins and prm["engine"] == "kernel":
         try:
             engine_mod.prepare_kernel(ctx, *(prm["kcheck"] or (None, None, None)))
@@ -323,7 +323,7 @@ def setup(ctx, a):
     if not ui.json_mode():
         firewall.warn_blockers(firewall.blockers(ctx, s["port"]))
     ui.say("setup_next", p.package)
-    from . import panelsetup                    # web panel (separate package): off, local or public
+    from . import panelsetup  # web panel (separate package): off, local or public
     web_info = panelsetup.setup_ask(ctx, getattr(a, "web", None), getattr(a, "web_port", None))
     if ui.json_mode():
         ui.emit_json({"ok": True, "endpoint": s["endpoint"], "port": int(s["port"]), "subnet": s["subnet"],

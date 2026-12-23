@@ -10,12 +10,15 @@ version. Download and checks live in release.py; state and downloads in the pack
 The VPN is not restarted by an update.
 """
 
+import contextlib
 import json
 import os
 
 from . import __version__, release, system, ui
 from .i18n import t
-from .util import EXIT_USAGE, Fail, atomic_write
+from .util import EXIT_USAGE, Fail, Lock, atomic_write
+
+UPDATE_LOCK = "update.lock"            # in the package root: one install/update/removal at a time
 
 
 def update_dir(ctx) -> str:
@@ -97,6 +100,21 @@ def _busy(ctx):
         raise Fail("update_busy", unit(ctx), code=EXIT_USAGE)
 
 
+@contextlib.contextmanager
+def _exclusive(ctx):
+    """One install/update/removal at a time, from the check through download to the unit start."""
+    lock = Lock(os.path.join(ctx.root, UPDATE_LOCK), wait=0)
+    try:
+        lock.__enter__()
+    except Fail:
+        raise Fail("update_busy", unit(ctx), code=EXIT_USAGE) from None
+    try:
+        _busy(ctx)
+        yield
+    finally:
+        lock.__exit__()
+
+
 def _launch(ctx, st, record, start):
     """Record a running job in the state, start its unit, mark it failed if the unit did not start."""
     st["install"] = {**record, "result": "running", "started": release.now()}
@@ -121,7 +139,11 @@ def _finish(ctx, ok, log):
 
 def run_install(ctx, pkgs, version=None, kind="update"):
     """Download and verify release packages (latest or version), check space, start the install."""
-    _busy(ctx)
+    with _exclusive(ctx):
+        return _run_install(ctx, pkgs, version, kind)
+
+
+def _run_install(ctx, pkgs, version, kind):
     rel = release.fetch(ctx.root, version)
     st = _remember(ctx, rel) if version is None else read_state(ctx)
     debs = release.download(ctx.root, rel, pkgs, update_dir(ctx))
@@ -155,10 +177,10 @@ def apply(ctx, debs):
 
 def run_remove(ctx, package):
     """Purge a service package (settings, clients and keys included) in a separate unit."""
-    _busy(ctx)
-    _launch(ctx, read_state(ctx), {"kind": "remove", "packages": [package],
-                                   "log": os.path.join(update_dir(ctx), "remove.log")},
-            lambda: release.start_purge(ctx.root, ctx.proto.package, unit(ctx), package))
+    with _exclusive(ctx):
+        _launch(ctx, read_state(ctx), {"kind": "remove", "packages": [package],
+                                       "log": os.path.join(update_dir(ctx), "remove.log")},
+                lambda: release.start_purge(ctx.root, ctx.proto.package, unit(ctx), package))
 
 
 def purge(ctx, package):

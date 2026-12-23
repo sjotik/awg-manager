@@ -21,6 +21,7 @@ Certificate: own (--cert/--key), an existing certbot one (/etc/letsencrypt/live)
 nothing is installed if the program is already there.
 """
 
+import contextlib
 import getpass
 import glob
 import hashlib
@@ -31,6 +32,7 @@ import re
 import secrets
 import shutil
 import ssl
+import stat
 import time
 
 from . import firewall, helper, limits, system, ui, web
@@ -124,8 +126,10 @@ def ensure_dirs(ctx):
         os.makedirs(path, exist_ok=True)
         os.chown(path, *owner)
         os.chmod(path, mode)
-    for f in os.listdir(st):
-        os.chown(os.path.join(st, f), uid, gid)
+    for f in os.listdir(st):                    # the web user owns st: never follow links planted there
+        p = os.path.join(st, f)
+        if stat.S_ISREG(os.lstat(p).st_mode):
+            os.chown(p, uid, gid, follow_symlinks=False)
     return uid, gid
 
 
@@ -150,17 +154,14 @@ def set_login(ctx, user=None, password=None) -> tuple:
         password = secrets.token_urlsafe(limits.GENERATED_PASSWORD_BYTES)
     elif not limits.PASSWORD_MIN <= len(password) <= limits.PASSWORD_MAX:
         raise Fail("web_weak_password", limits.PASSWORD_MIN, limits.PASSWORD_MAX, code=EXIT_USAGE)
-    web.write_auth(ctx, web.make_auth(user, password))
-    os.chown(web.auth_path(ctx), uid, gid)
+    web.write_auth(ctx, web.make_auth(user, password), owner=(uid, gid))
     return user, password if generated else None
 
 
 def reset_login(ctx):
     """Forget login and password: the panel asks for new ones on the next visit; all sessions end."""
-    try:
+    with contextlib.suppress(FileNotFoundError):
         os.unlink(web.auth_path(ctx))
-    except FileNotFoundError:
-        pass
     if ui.json_mode():
         ui.emit_json({"ok": True, "setup_needed": True})
         return

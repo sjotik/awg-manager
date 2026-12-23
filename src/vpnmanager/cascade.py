@@ -28,6 +28,7 @@ clients (set guard) are barred from direct exit; with nothing pinned the table i
 etc/cascade-pinned marks that state for the units.
 """
 
+import contextlib
 import ipaddress
 import json
 import os
@@ -157,6 +158,7 @@ def _ruleset(ctx, ids, on=True) -> str:
     else:
         tail = ""
         who = "ip saddr @guard"
+    cm = f"ct mark and {MASK:#x}"
     kill = f'iifname "{cl}" oifname != @obifs oifname != "{cl}" {who} ct mark and {MASK:#x} != {DIRECT:#x} counter drop'
     return f"""add table ip {T}
 delete table ip {T}
@@ -177,7 +179,7 @@ table ip {T} {{
     chain prerouting {{
         type filter hook prerouting priority mangle; policy accept;
         iifname "{cl}" ip daddr != {net} ct state new ct mark and {MASK:#x} == 0 jump route
-        iifname "{cl}" ct mark and {MASK:#x} != 0 ct mark and {MASK:#x} != {DIRECT:#x} meta mark set ct mark and {MASK:#x}
+        iifname "{cl}" {cm} != 0 {cm} != {DIRECT:#x} meta mark set {cm}
     }}
     chain input {{
         type filter hook input priority filter - 1; policy accept;
@@ -360,10 +362,8 @@ def _finish(ctx, ids, firewall=True):
     _sync_rules(ids)
     for n in ids:                               # running ones get the route now, others from their unit
         if system.iface_up(f"ob{n}"):
-            try:
+            with contextlib.suppress(OSError, subprocess.CalledProcessError):     # not up yet (boot)
                 _route(ctx, n)
-            except (OSError, subprocess.CalledProcessError):
-                pass                            # interface exists but is not up yet (boot)
     if firewall:
         _ufw_sync(ctx, ids)
 
@@ -387,10 +387,8 @@ def heal(ctx, ids) -> bool:
         if f"dev ob{n} table {table(n)}" in routes:
             _mtu(ctx, n)                        # outbounds started by an older version have awg-quick's MTU
         elif system.iface_up(f"ob{n}"):
-            try:
+            with contextlib.suppress(OSError, subprocess.CalledProcessError):
                 _route(ctx, n)
-            except (OSError, subprocess.CalledProcessError):
-                pass
     return healed
 
 

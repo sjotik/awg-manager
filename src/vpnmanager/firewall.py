@@ -129,7 +129,8 @@ def _allows(rules, left_ok, value) -> bool:
     """Some accepting rule matches `left == value` (or value in a set/range) with left_ok(left)."""
     def hit(m):
         left = m.get("left")
-        return m.get("op") in ("==", "in") and isinstance(left, dict) and left_ok(left) and _right_has(m.get("right"), value)
+        return (m.get("op") in ("==", "in") and isinstance(left, dict) and left_ok(left)
+                and _right_has(m.get("right"), value))
     return any(any("accept" in e for e in r) and any("match" in e and hit(e["match"]) for e in r) for r in rules)
 
 

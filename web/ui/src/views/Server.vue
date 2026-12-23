@@ -2,7 +2,7 @@
 // Server: state and units, engine, settings (forms with Save), backups, panel access, diagnostics
 import Help from '../components/Help.vue'
 import { computed, reactive, ref, watch } from 'vue'
-import { t, ago } from '../i18n.js'
+import { t } from '../i18n.js'
 import { api, fileUrl, session, configured } from '../api.js'
 import { route, href } from '../router.js'
 import { status, viaVpn, refresh } from '../store.js'

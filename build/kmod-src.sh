@@ -6,8 +6,8 @@
 # kmod-patches/ holds fixes not yet in the tag (each names its origin).
 set -euo pipefail
 cd "$(dirname "$0")"
-AWG_KMOD_REF="${AWG_KMOD_REF:-4569c4c67f3a57414969260cafbbd04694fbaae0}"          # tag v3.1.20260906
-AWG_KMOD_TAG="${AWG_KMOD_TAG:-v3.1.20260906}"
+AWG_KMOD_REF="${AWG_KMOD_REF:-63ed35de3d3f135b17e8eae0b84949e7700303be}"          # tag v3.1.20261113-02
+AWG_KMOD_TAG="${AWG_KMOD_TAG:-v3.1.20261113-02}"
 OUT="$PWD/out/kmod-src"
 rm -rf "$OUT" && mkdir -p "$OUT"
 

@@ -364,8 +364,8 @@ check "ob2 снова получает соединения" bash -c "(( $(cnt "
 jget() { python3 -c "import sys, json; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$1"; }
 route_of() { M route "$1" --json | jget "d['route']$2"; }        # route_of c1 "['effective']['target']"
 eff_is() { [[ $(route_of "$1" "['effective']['target']") == "$2" ]]; }
-in_set() { srv "nft list set ip awgm-cascade $1" | grep -q -- "$2"; }
-in_pin() { srv "nft list map ip awgm-cascade pin" | grep -qE -- "$1 : 0x0*${2}000000"; }   # in_pin 10.66.66.2 2
+in_set() { grep -q -- "$2" <<< "$(srv "nft list set ip awgm-cascade $1")"; }
+in_pin() { grep -qE -- "$1 : 0x0*${2}000000" <<< "$(srv "nft list map ip awgm-cascade pin")"; }   # in_pin 10.66.66.2 2
 udp_tail() { cli 1 "grep -v '^-' /tmp/udp | tail -${1:-1}" | sort -u | xargs; }
 # state --check must not change: data files, etc listing, cascade table
 snap() { srv "md5sum $ROOT/clients/clients.csv $ROOT/etc/outbounds/outbounds.csv $ROOT/etc/config; ls $ROOT/etc $ROOT/clients; nft -s list table ip awgm-cascade | md5sum"; }

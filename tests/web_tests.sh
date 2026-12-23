@@ -32,8 +32,8 @@ section(){ printf '\n\033[1m== %s\033[0m\n' "$1"; }
 srv()  { docker exec -i "$SRV" bash -c "$1"; }
 M()    { docker exec -i "$SRV" "$PKG" "$@"; }
 conf() { srv "grep -E '^$1=' $ROOT/panel/web.conf | cut -d= -f2-"; }
-listening() { srv "ss -Hltn 'sport = :$1'" | grep -q .; }
-wait_listen() { local i; for i in $(seq 1 "${2:-20}"); do listening "$1" && return 0; sleep 1; done; return 1; }
+listening() { [[ -n "$(srv "ss -Hltn 'sport = :$1'")" ]]; }
+wait_listen() { for _ in $(seq 1 "${2:-20}"); do listening "$1" && return 0; sleep 1; done; return 1; }
 
 down() { docker rm -f "$SRV" "$SRV-cli" >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1; true; }
 down
@@ -41,7 +41,7 @@ down
 docker network create --subnet 172.29.0.0/24 "$NET" >/dev/null || exit 1
 docker run -d --name "$SRV" --hostname webt --network "$NET" --ip "$SRV_IP" --privileged --cgroupns=host \
     -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock -v "$PWD/..:/repo:ro" "$IMAGE" >/dev/null || exit 1
-for _ in $(seq 1 60); do srv "systemctl is-system-running" 2>/dev/null | grep -qE "running|degraded" && break; sleep 1; done
+for _ in $(seq 1 60); do grep -qE "running|degraded" <<< "$(srv "systemctl is-system-running" 2>/dev/null)" && break; sleep 1; done
 # panel client: another address on the same network, requests via tests/web_client.py
 docker run -d --name "$SRV-cli" --network "$NET" --ip "$CLI_IP" -v "$PWD:/t:ro" python:3.12-slim sleep infinity >/dev/null || exit 1
 echo "Пакет: $(basename "$DEB"), образ: $IMAGE"

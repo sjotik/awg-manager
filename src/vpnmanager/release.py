@@ -18,6 +18,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from http import HTTPStatus
 
 from . import __version__, limits, system
 from .util import EXIT_USAGE, Fail, read_kv
@@ -81,7 +82,8 @@ def fetch(root, version=None) -> dict:
     try:
         rel = json.loads(_get(url, limits.RELEASE_MAX_JSON, "application/vnd.github+json"))
     except urllib.error.HTTPError as e:
-        err = Fail("release_not_found", version or "latest") if e.code == 404 else Fail("update_check_failed", e)
+        missing = e.code == HTTPStatus.NOT_FOUND
+        err = Fail("release_not_found", version or "latest") if missing else Fail("update_check_failed", e)
         raise err from None
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise Fail("update_check_failed", getattr(e, "reason", None) or e) from None
@@ -101,7 +103,8 @@ def _verify_sig(root, sums, sig, version):
     tool = shutil.which("gpgv") or shutil.which("sqv")      # what apt uses for repositories
     if not tool:
         raise Fail("update_no_gpgv")
-    r = subprocess.run([tool, "--keyring", os.path.realpath(keyring), sig, sums], capture_output=True, text=True)
+    r = subprocess.run([tool, "--keyring", os.path.realpath(keyring), sig, sums],
+                       capture_output=True, text=True, check=False)
     if r.returncode != 0:
         raise Fail("update_bad_signature", version)
 
@@ -167,7 +170,7 @@ def check_space(debs):
     packages + dependencies (download and unpacked size from apt-cache) + margin."""
     env = {**os.environ, "LC_ALL": "C", "LANG": "C", "DEBIAN_FRONTEND": "noninteractive"}
     r = subprocess.run(["apt-get", "install", "-s", *debs], capture_output=True, text=True, env=env,
-                       stdin=subprocess.DEVNULL)
+                       stdin=subprocess.DEVNULL, check=False)
     errors = [x for x in (r.stdout + r.stderr).splitlines() if x.startswith("E:")]
     if errors or r.returncode != 0:            # dependencies cannot be installed (missing, conflict, no network)
         raise Fail("install_deps_failed", (errors or [(r.stderr or r.stdout).strip()[-ERR_TAIL:]])[-1][:ERR_TAIL])
@@ -194,7 +197,7 @@ def _start(root, prog, unit, *args):
     """Run `prog update ARGS…` as a separate systemd unit; the command records its own result."""
     r = subprocess.run(["systemd-run", "--quiet", "--collect", f"--unit={unit}",
                         f"--property=TimeoutStartSec={limits.INSTALL_TIMEOUT}",
-                        os.path.join(root, "bin", prog), "update", *args], capture_output=True, text=True)
+                        os.path.join(root, "bin", prog), "update", *args], capture_output=True, text=True, check=False)
     if r.returncode != 0:
         raise Fail("update_start_failed", (r.stderr or r.stdout).strip()[-ERR_TAIL:])
 
@@ -212,7 +215,7 @@ def _apt(log, args, env_extra=None) -> bool:
     env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive", **(env_extra or {})}
     with _private(log, "w") as out:
         return subprocess.run(["apt-get", *args], stdout=out, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, env=env).returncode == 0
+                              stdin=subprocess.DEVNULL, env=env, check=False).returncode == 0
 
 
 def apply(workdir, debs, env_extra=None) -> tuple:

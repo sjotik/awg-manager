@@ -12,10 +12,9 @@ import shutil
 import time
 from datetime import date
 
-from . import cascade, conf, i18n, netutil, system, ui
+from . import cascade, conf, i18n, limits, netutil, system, ui
 from .i18n import t
 from .setup import OBF_KEYS, OBF_KEYS_2
-from . import limits
 from .util import EXIT_USAGE, Fail, atomic_write, read_kv, read_text, run, write_kv, write_tar
 
 IFACE_RE = r"[A-Za-z0-9_=+.-]{1,15}"
@@ -57,8 +56,8 @@ def _peer_label(p, live):
 def _read_names(path):
     """--names file: "PUBLICKEY,name" lines."""
     names = {}
-    for line in read_text(path).splitlines():
-        line = line.strip()
+    for raw in read_text(path).splitlines():
+        line = raw.strip()
         if line and not line.startswith("#") and "," in line:
             k, v = line.split(",", 1)
             names[k.strip()] = v.strip()

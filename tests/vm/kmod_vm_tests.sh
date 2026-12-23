@@ -36,6 +36,7 @@ kind() { vm "ip -d link show awg0 2>/dev/null | grep -qw amneziawg && echo kerne
 if [[ $TARGET == vm ]]; then
     ./vm.sh down; ./vm.sh up "$IMG" || { echo "ВМ не поднялась"; exit 1; }
     [[ -n "${KEEP:-}" ]] || trap './vm.sh down' EXIT
+    # shellcheck disable=SC2094  # reads the local file, writes a remote one
     vm "cat > /root/$(basename "$DEB")" < "$DEB"
 else
     sudo cp "$DEB" /root/

@@ -13,7 +13,7 @@ cd "$(dirname "$0")" || exit 1
 PROTO="${1:-wg}"
 IMAGE="${2:-vpnm-server:debian-trixie}"
 PKG="$PROTO-manager"
-ROOT="/opt/$PKG"
+export ROOT="/opt/$PKG"
 NET=vpnm-updt
 SRV=vpnm-updt
 SRV_IP=172.28.0.10
@@ -86,7 +86,7 @@ docker run -d --name "$SRV-mock" --network "$NET" --ip "$MOCK_IP" -v "$WORK/www:
 docker run -d --name "$SRV-cli" --network "$NET" --ip "$CLI_IP" -v "$PWD:/t:ro" python:3.12-slim sleep infinity >/dev/null
 docker run -d --name "$SRV" --hostname updt --network "$NET" --ip "$SRV_IP" --privileged --cgroupns=host \
     -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock -v "$PWD/..:/repo:ro" -v "$WORK:/w:ro" "$IMAGE" >/dev/null || exit 1
-for _ in $(seq 1 60); do srv "systemctl is-system-running" 2>/dev/null | grep -qE "running|degraded" && break; sleep 1; done
+for _ in $(seq 1 60); do grep -qE "running|degraded" <<< "$(srv "systemctl is-system-running" 2>/dev/null)" && break; sleep 1; done
 srv "apt-get update -qq >/dev/null 2>&1; apt-get install -y -q $DEB_IN $PANEL_IN >/tmp/i.log 2>&1" || { srv "tail -5 /tmp/i.log"; exit 1; }
 M setup -y --lang ru --subnet 10.77.0.0/24 --port 51999 --iface eth0 --endpoint 198.51.100.99 --dns 1.1.1.1 --qr no >/dev/null 2>&1
 M web public --port 12345 --host "$SRV_IP" -y >/dev/null 2>&1

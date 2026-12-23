@@ -9,7 +9,7 @@ export const prefs = reactive({
 
 const S = {
   ru: {
-    app: 'Панель', signIn: 'Войти', password: 'Пароль', badPassword: 'Неверный пароль', badCredentials: 'Неверный логин или пароль', login: 'Логин', tooMany: 'Слишком много попыток, подождите несколько минут',
+    app: 'Панель', signIn: 'Войти', password: 'Пароль', badPassword: 'Неверный пароль', confirmPassword: 'Пароль панели для подтверждения', badCredentials: 'Неверный логин или пароль', login: 'Логин', tooMany: 'Слишком много попыток, подождите несколько минут',
     signOut: 'Выйти', theme: { auto: 'Тема: как в системе', light: 'Тема: светлая', dark: 'Тема: тёмная' }, lang: 'English',
     nav: { overview: 'Обзор', clients: 'Клиенты', cascade: 'Каскад', traffic: 'Трафик', server: 'Сервер', docs: 'Документация' },
     updated: (s) => `обновлено ${s} с назад`, stale: 'нет связи с сервером', more: 'Ещё',
@@ -156,12 +156,12 @@ const S = {
     allowBad: 'Нужен IPv4/IPv6-адрес или подсеть', allowLocksYou: (ip) => `В списке нет вашего адреса ${ip} — после сохранения вы потеряете доступ. Добавьте его.`,
     yes: 'Да', no: 'Нет', close: 'Закрыть', done: 'Готово', working: 'Выполняется…', reconnecting: 'Переподключение…',
     job: { restart: 'Перезапуск VPN', start: 'Запуск VPN', stop: 'Остановка VPN', engine: 'Смена движка', restore: 'Восстановление' },
-    busyLocked: 'Сервер занят другой операцией (возможно, в терминале)', network: 'Сеть', ok: 'в порядке', notConfigured: 'Сервер ещё не настроен',
+    busyLocked: 'Сервер занят другой операцией (возможно, в терминале)', ok: 'в порядке', notConfigured: 'Сервер ещё не настроен',
     version: 'Версия', interface: 'Интерфейс', subnet: 'Подсеть',
     forwarding: 'Пересылка', firewall: 'Фаервол', lastCollect: 'Последний сбор', nextCollect: 'Следующий сбор', never: 'никогда',
   },
   en: {
-    app: 'Panel', signIn: 'Sign in', password: 'Password', badPassword: 'Wrong password', badCredentials: 'Wrong login or password', login: 'Login', tooMany: 'Too many attempts, wait a few minutes',
+    app: 'Panel', signIn: 'Sign in', password: 'Password', badPassword: 'Wrong password', confirmPassword: 'Panel password to confirm', badCredentials: 'Wrong login or password', login: 'Login', tooMany: 'Too many attempts, wait a few minutes',
     signOut: 'Sign out', theme: { auto: 'Theme: system', light: 'Theme: light', dark: 'Theme: dark' }, lang: 'Русский',
     nav: { overview: 'Overview', clients: 'Clients', cascade: 'Cascade', traffic: 'Traffic', server: 'Server', docs: 'Documentation' },
     updated: (s) => `updated ${s} s ago`, stale: 'no connection to the server', more: 'More',

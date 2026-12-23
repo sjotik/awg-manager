@@ -70,12 +70,13 @@ function watch() {
 // removal: package purge in a separate unit; an optional backup is downloaded first
 async function remove(s) {
   const choices = s.configured ? [['backup', t('svc.removeBackup'), t('svc.removeBackupHint')], ['plain', t('svc.removePlain'), '']] : null
-  const v = await ask(t('svc.removeQ', s.package), { danger: true, word: s.package, warn: t('svc.removeWarn'), choices })
-  if (!v) return
+  const a = await ask(t('svc.removeQ', s.package), { danger: true, word: s.package, warn: t('svc.removeWarn'), choices, password: true })
+  if (!a) return
+  const v = a.value
   busy.value = s.id
   failed.value = ''
   if (v === 'backup' && !(await saveBackup(s))) { busy.value = ''; return }
-  const r = await attempt(() => api(`services/${s.id}/remove`, { method: 'POST', body: {} }))
+  const r = await attempt(() => api(`services/${s.id}/remove`, { method: 'POST', body: { password: a.password } }))
   busy.value = ''
   if (r) { removing.value = s.id; watch() }
 }

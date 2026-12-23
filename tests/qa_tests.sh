@@ -152,7 +152,7 @@ srv "systemctl stop $PKG@$IFACE.service"
 out=$(M add s1 2>&1); rc=$?
 check "add при остановленной службе: предупреждение, код 0" bash -c "(( $rc == 0 )) && grep -q 'не запущен' <<< \"\$1\"" _ "$out"
 srv "systemctl start $PKG@$IFACE.service"
-eq "$(srv "$( [[ $PROTO == awg ]] && echo $ROOT/bin/awg || echo wg ) show $IFACE peers | wc -l")" "$(srv "grep -c '^\[Peer\]' $CONF")" "после старта службы видны все пиры"
+eq "$(srv "$( [[ $PROTO == awg ]] && echo "$ROOT/bin/awg" || echo wg ) show $IFACE peers | wc -l")" "$(srv "grep -c '^\[Peer\]' $CONF")" "после старта службы видны все пиры"
 
 section "Одновременные запуски"
 fresh; std_setup >/dev/null
@@ -173,7 +173,7 @@ check "после снятия блокировки работает" srv "$PKG 
 
 section "Перезагрузка сервера"
 docker restart vpnt-server >/dev/null
-for _ in $(seq 1 60); do docker exec vpnt-server systemctl is-system-running 2>/dev/null | grep -qE "running|degraded" && break; sleep 1; done
+for _ in $(seq 1 60); do grep -qE "running|degraded" <<< "$(docker exec vpnt-server systemctl is-system-running 2>/dev/null)" && break; sleep 1; done
 eq "$(srv "systemctl is-active $PKG@$IFACE.service")" active "служба поднялась сама"
 check "таблицы nftables на месте" srv "nft list tables | grep -q '${PROTO}m-nat'"
 eq "$(srv 'sysctl -n net.ipv4.ip_forward')" 1 "пересылка включена"

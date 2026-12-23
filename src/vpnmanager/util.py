@@ -49,8 +49,9 @@ def run_ok(cmd, **kw) -> bool:
         return False
 
 
-def atomic_write(path, text, mode=0o600):
-    """Write through a temp file and rename, so the file is never half-written."""
+def atomic_write(path, text, mode=0o600, owner=None):
+    """Write through a temp file and rename, so the file is never half-written.
+    Mode and owner (uid, gid) are set on the temp file: nothing follows a link planted at the path."""
     d = os.path.dirname(path) or "."
     os.makedirs(d, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp.")
@@ -58,6 +59,8 @@ def atomic_write(path, text, mode=0o600):
         with os.fdopen(fd, "w") as f:
             f.write(text)
         os.chmod(tmp, mode)
+        if owner:
+            os.chown(tmp, *owner)
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
@@ -68,14 +71,15 @@ def atomic_write(path, text, mode=0o600):
 class Lock:
     """Exclusive lock so two runs never edit the files at once."""
 
-    def __init__(self, path):
+    def __init__(self, path, wait=LOCK_WAIT):
         self.path = path
+        self.wait = wait
         self.f = None
 
     def __enter__(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        self.f = open(self.path, "w")  # noqa: SIM115 - held until __exit__
-        deadline = time.monotonic() + LOCK_WAIT
+        self.f = open(self.path, "w")  # held until __exit__
+        deadline = time.monotonic() + self.wait
         while True:
             try:
                 fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -111,8 +115,8 @@ def read_kv(path) -> dict:
     out = {}
     try:
         with open(path) as f:
-            for line in f:
-                line = line.strip()
+            for raw in f:
+                line = raw.strip()
                 if line and not line.startswith("#") and "=" in line:
                     k, v = line.split("=", 1)
                     out[k.strip()] = v.strip()

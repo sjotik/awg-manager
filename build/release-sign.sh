@@ -20,7 +20,7 @@ source build/release-common.sh
 
 if [[ -d "$TARGET" ]]; then
     dir=$(cd "$TARGET" && pwd); upload=""
-    (cd "$dir" && rm -f SHA256SUMS SHA256SUMS.asc && shasum -a 256 *.deb > SHA256SUMS)
+    (cd "$dir" && rm -f SHA256SUMS SHA256SUMS.asc && shasum -a 256 -- *.deb > SHA256SUMS)
 else
     dir=$(mktemp -d); upload=1; trap 'rm -rf "$dir"' EXIT
     gh release download "$TARGET" -R "$REPO" -p SHA256SUMS -p '*.deb' -D "$dir"

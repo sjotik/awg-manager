@@ -2,6 +2,7 @@
 for a new one (subnet and port not clashing with running services; interface and address from a neighbour).
 """
 
+import contextlib
 import ipaddress
 import os
 
@@ -49,10 +50,8 @@ def suggest(proto) -> dict:
     used_nets, used_ports, wan = [], set(), ""
     for p in done:
         s = read_kv(Ctx(p).server_path)
-        try:
+        with contextlib.suppress(ValueError):
             used_nets.append(ipaddress.ip_network(s.get("subnet", ""), strict=False))
-        except ValueError:
-            pass
         used_ports.add(s.get("port"))
         wan = wan or s.get("wan_iface", "")
     subnet = next((x for x in limits.SERVICE_SUBNETS

@@ -61,7 +61,7 @@ M config set endpoint vpn.example.test >/dev/null 2>&1
 M add c1 >/dev/null 2>&1
 check "новые настройки попали в конфиг нового клиента" srv "grep -qx 'PersistentKeepalive = 15' $ROOT/clients/c1.conf && grep -qx 'DNS = 9.9.9.9, 8.8.8.8' $ROOT/clients/c1.conf && grep -qx 'Endpoint = vpn.example.test:51888' $ROOT/clients/c1.conf"
 for kv in "keepalive x" "qr maybe" "lang de" "default_dns 1.2.3" "collect_interval 1m" "collect_interval abc" "history_days -1" "endpoint bad_host!"; do
-    set -- $kv
+    read -r k v <<< "$kv"; set -- "$k" "$v"
     M config set "$1" "$2" >/dev/null 2>&1; rc=$?
     eq "$rc" 2 "config set $kv: отказ, код 2"
 done

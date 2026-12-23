@@ -21,6 +21,7 @@ MIN_DISK_MB = 1000                # headers, compiler and dkms take ~700 MB
 KMOD_ARCHES = ("x86_64", "aarch64")
 LOG_TAIL = 6                      # error lines shown from build output
 SECURE_BOOT_VAR = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+EFI_ATTR_BYTES = 4              # efivarfs files start with the attributes, then the value
 
 
 def src_dir(ctx) -> str:
@@ -129,7 +130,7 @@ def secure_boot() -> bool:
     try:
         with open(SECURE_BOOT_VAR, "rb") as f:
             data = f.read()
-        return len(data) >= 5 and data[4] == 1
+        return len(data) > EFI_ATTR_BYTES and data[EFI_ATTR_BYTES] == 1
     except OSError:
         return False
 
@@ -144,7 +145,7 @@ _apt_updated = False
 
 def apt_has(pkg, refresh=True) -> bool:
     """The package is in the repositories; lists are refreshed once per run if it is not found."""
-    global _apt_updated
+    global _apt_updated                         # noqa: PLW0603 - one apt-get update per run
     for attempt in (0, 1):
         out = run(["apt-cache", "policy", pkg], check=False)
         m = re.search(r"Candidate:\s*(\S+)", out)
@@ -225,7 +226,8 @@ def install(ctx, pkgs=None) -> None:
     ui.say("kmod_building", ver, kv)
     # build the new version before removing the old one, so a failure leaves a working module
     with system.temp_swap():
-        r = subprocess.run(["dkms", "build", "-m", DKMS_NAME, "-v", ver, "-k", kv], capture_output=True, text=True)
+        r = subprocess.run(["dkms", "build", "-m", DKMS_NAME, "-v", ver, "-k", kv],
+                           capture_output=True, text=True, check=False)
     if r.returncode != 0 and not built_for(kv, ver, "built"):
         log = _make_log(ver)
         _dkms_remove(ver)
@@ -234,18 +236,20 @@ def install(ctx, pkgs=None) -> None:
     for v in old:
         _dkms_remove(v)
         shutil.rmtree(f"/usr/src/{DKMS_NAME}-{v}", ignore_errors=True)
-    r = subprocess.run(["dkms", "install", "-m", DKMS_NAME, "-v", ver, "-k", kv], capture_output=True, text=True)
+    r = subprocess.run(["dkms", "install", "-m", DKMS_NAME, "-v", ver, "-k", kv],
+                           capture_output=True, text=True, check=False)
     if not built_for(kv, ver):
         raise Fail("kmod_build_failed", _tail(r.stdout + r.stderr), _make_log(ver))
     # also build for an installed kernel that waits for a reboot
     newest = newest_installed_kernel()
     if newest and newest != kv and os.path.exists(f"/lib/modules/{newest}/build/Makefile"):
         with system.temp_swap():
-            subprocess.run(["dkms", "install", "-m", DKMS_NAME, "-v", ver, "-k", newest], capture_output=True)
+            subprocess.run(["dkms", "install", "-m", DKMS_NAME, "-v", ver, "-k", newest],
+                           capture_output=True, check=False)
     if os.environ.get("VPNM_KMOD_NO_LOAD"):
         return
     if not loaded():
-        r = subprocess.run(["modprobe", MODULE], capture_output=True, text=True)
+        r = subprocess.run(["modprobe", MODULE], capture_output=True, text=True, check=False)
         if r.returncode != 0:
             raise Fail("kmod_load_failed", _tail(r.stderr))
 
@@ -254,9 +258,9 @@ def remove(ctx, quiet=False) -> bool:
     """Unload our module and remove it from DKMS (the service must be stopped). True if anything was removed."""
     vers = installed_versions()
     # unload before deleting the file: modprobe -r looks the module up on disk; rmmod is the fallback
-    if vers and loaded():
-        if subprocess.run(["modprobe", "-r", MODULE], capture_output=True).returncode != 0:
-            subprocess.run(["rmmod", MODULE], capture_output=True)
+    unload = vers and loaded()
+    if unload and subprocess.run(["modprobe", "-r", MODULE], capture_output=True, check=False).returncode != 0:
+        subprocess.run(["rmmod", MODULE], capture_output=True, check=False)
     for v in vers:
         _dkms_remove(v)
     for d in _our_src_dirs():
@@ -280,7 +284,7 @@ def upgrade(ctx) -> tuple:
 
 
 def _dkms_remove(ver):
-    subprocess.run(["dkms", "remove", "-m", DKMS_NAME, "-v", ver, "--all"], capture_output=True)
+    subprocess.run(["dkms", "remove", "-m", DKMS_NAME, "-v", ver, "--all"], capture_output=True, check=False)
 
 
 def _our_src_dirs():

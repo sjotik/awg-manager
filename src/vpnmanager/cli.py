@@ -1,12 +1,31 @@
 """Entry point: argument parsing, menu, exit codes."""
 
 import argparse
+import contextlib
 import os
 import subprocess
 import sys
 
-from . import (JSON_SCHEMA, __version__, balancer, cascade, clients, engine, firewall, i18n, importer, kmod, limits,
-               manage, obstate, outbound, route, system, traffic, ui)
+from . import (
+    JSON_SCHEMA,
+    __version__,
+    balancer,
+    cascade,
+    clients,
+    engine,
+    firewall,
+    i18n,
+    importer,
+    kmod,
+    limits,
+    manage,
+    obstate,
+    outbound,
+    route,
+    system,
+    traffic,
+    ui,
+)
 from . import setup as setup_mod
 from .i18n import t
 from .proto import PROTOS
@@ -239,15 +258,11 @@ def pkg_prerm(ctx):
         cascade.stop_units(ctx)
     outbound.stop_all(ctx)
     if had_cascade:                             # the VPN is stopped; flag files stay with the data
-        try:
+        with contextlib.suppress(Fail, OSError):
             cascade.teardown(ctx)
-        except (Fail, OSError):
-            pass
     if ctx.proto.bundled_bins:
-        try:
+        with contextlib.suppress(OSError):
             kmod.remove(ctx, quiet=True)
-        except OSError:
-            pass
     if ctx.configured():
         try:
             s = ctx.server()
@@ -445,12 +460,9 @@ def dispatch(ctx, a):
         cascade.outbound_up(ctx, a.iface)
         return EXIT_OK
     if cmd == "add":
-        with Lock(ctx.lock_path):
-            try:
-                clients.add(ctx, a.name, ip=a.ip, dns=a.dns, keepalive=a.keepalive,
-                            route_value=getattr(a, "route", None), fallback=getattr(a, "fallback", None))
-            except Back:
-                pass
+        with Lock(ctx.lock_path), contextlib.suppress(Back):
+            clients.add(ctx, a.name, ip=a.ip, dns=a.dns, keepalive=a.keepalive,
+                        route_value=getattr(a, "route", None), fallback=getattr(a, "fallback", None))
         return EXIT_OK
     if cmd == "remove":
         if a.name:
@@ -461,10 +473,8 @@ def dispatch(ctx, a):
             with Lock(ctx.lock_path):
                 clients.remove(ctx, a.name)
             return EXIT_OK
-        try:
+        with contextlib.suppress(Quit):
             menu_remove(ctx)
-        except Quit:
-            pass
         return EXIT_OK
     if cmd == "list":
         clients.list_(ctx)
@@ -473,10 +483,8 @@ def dispatch(ctx, a):
         if a.name:
             clients.show(ctx, a.name, "conf" if a.conf else "qr" if a.only_qr else "both")
             return EXIT_OK
-        try:
+        with contextlib.suppress(Quit):
             menu_show(ctx)
-        except Quit:
-            pass
         return EXIT_OK
     if cmd == "stats":
         traffic.stats(ctx, a.month, a.name)
@@ -545,8 +553,8 @@ def dispatch(ctx, a):
 
 
 def outbound_cmd(ctx, a):
-    if (a.conf and a.action != "add" or a.name and a.action == "list"
-            or a.arg2 and a.action not in ("geo", "rename")):
+    if ((a.conf and a.action != "add") or (a.name and a.action == "list")
+            or (a.arg2 and a.action not in ("geo", "rename"))):
         raise Fail("bad_args",
                    "outbound [list] | add NAME --conf FILE | remove NAME | rename NAME NEW | geo NAME CC|auto",
                    code=EXIT_USAGE)

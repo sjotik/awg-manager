@@ -1,10 +1,11 @@
-# amneziawg-linux-kernel-module PR #265 (commit 2560c48), issue #259: Ubuntu 7.0.0-38 and Proxmox 7.0.14 kernels
-# with the setup_udp_tunnel_sock(struct sock *) backport failed to build. Drop once it is in a tag.
+# amneziawg-linux-kernel-module PR #265 (commit 2560c48), issue #259: kernels with a partial
+# setup_udp_tunnel_sock(struct sock *) backport (Ubuntu 7.0.0-38, Proxmox 7.0.14). Upstream 70ae248 covers
+# Ubuntu ABI >= 38 only; this checks the declared signatures instead. Drop once #265 is in a tag.
 diff --git a/src/compat/compat.h b/src/compat/compat.h
-index 3b8606d7..8e6d593f 100644
+index e729d22..8e6d593 100644
 --- a/src/compat/compat.h
 +++ b/src/compat/compat.h
-@@ -1444,11 +1444,29 @@ static inline void __compat_chacha20_crypt(struct chacha_state *state,
+@@ -1444,13 +1444,29 @@ static inline void __compat_chacha20_crypt(struct chacha_state *state,
  
  #endif
  
@@ -14,7 +15,9 @@ index 3b8606d7..8e6d593f 100644
 + * bumping LINUX_VERSION_CODE, so check each declared signature instead.
 + */
  #include <net/udp_tunnel.h>
+-#if !(defined(UTS_UBUNTU_RELEASE_ABI) && LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0) && UTS_UBUNTU_RELEASE_ABI >= 38)
 -#define setup_udp_tunnel_sock(net, sk, sock_cfg) setup_udp_tunnel_sock(net, sk->sk_socket, sock_cfg)
+-#endif
 -#define udp_tunnel_sock_release(sk) udp_tunnel_sock_release(sk->sk_socket)
 -#endif
 +

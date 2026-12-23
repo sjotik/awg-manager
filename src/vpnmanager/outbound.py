@@ -7,6 +7,7 @@ IPv4 /32 (a prefix would make the kernel route that subnet through the outbound)
 same awg-quick: without obfuscation parameters AmneziaWG is compatible with it.
 """
 
+import contextlib
 import ipaddress
 import os
 import re
@@ -227,7 +228,8 @@ def states(ctx) -> dict:
         if not re.fullmatch(r"ob[0-9]{1,2}", f[0]):
             continue
         st.setdefault(f[0], {"handshake": 0, "rx": 0, "tx": 0})
-        if len(f) == 9 and f[5].isdigit():      # peer line: iface, key, psk, endpoint, ips, handshake, rx, tx, ka
+        # peer line: iface, key, psk, endpoint, ips, handshake, rx, tx, keepalive
+        if len(f) == system.DUMP_PEER_FIELDS + 1 and f[5].isdigit():
             st[f[0]] = {"handshake": int(f[5]), "rx": int(f[6]), "tx": int(f[7])}
     return st
 
@@ -284,10 +286,8 @@ def add(ctx, name, path, on_saved=None, stage=None):
         ui.warn("ob_dropped", ", ".join(dropped))
     if not system.unit_active(unit(ctx, row)):
         raise Fail("ob_start_failed", name, unit(ctx, row))       # the entry stays so it can be fixed
-    try:
-        geo.detect(ctx, name, row["endpoint"])  # country by server IP; the cascade service retries on failure
-    except Exception:                           # noqa: BLE001 - a flag never fails the add
-        pass
+    with contextlib.suppress(Exception):        # a flag never fails the add; the cascade service retries
+        geo.detect(ctx, name, row["endpoint"])  # country by server IP
     if ui.json_mode():
         ui.emit_json({"ok": True, "outbound": _view(row, states(ctx), geo_d=geo.read(ctx)),
                       "ignored_keys": dropped})

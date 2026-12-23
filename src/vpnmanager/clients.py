@@ -29,7 +29,8 @@ def used_ipv4(ctx, server) -> set:
 def client_conf_text(ctx, server, cfg, c, dns=None, keepalive=None) -> str:
     from .setup import obfuscation_lines
     addrs = ", ".join(c["ips"].split())
-    text = f"[Interface]\nPrivateKey = {c['privatekey']}\nAddress = {addrs}\nDNS = {dns or cfg['default_dns'].replace(',', ', ')}\n"
+    dns = dns or cfg["default_dns"].replace(",", ", ")
+    text = f"[Interface]\nPrivateKey = {c['privatekey']}\nAddress = {addrs}\nDNS = {dns}\n"
     if ctx.proto.obfuscation:
         text += obfuscation_lines(server)
     text += f"\n[Peer]\nPublicKey = {server['public_key']}\n"

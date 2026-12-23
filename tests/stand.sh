@@ -70,7 +70,7 @@ EXITS_NET=${EXITS_NET:-vpnm-inet}; EXITS_IP=${EXITS_IP:-172.31.0.50}
 if docker network inspect "$EXITS_NET" >/dev/null 2>&1; then
     docker network connect --ip "$EXITS_IP" --gw-priority -1 "$EXITS_NET" "$SRV"
 fi
-for _ in $(seq 1 60); do docker exec "$SRV" systemctl is-system-running 2>/dev/null | grep -qE "running|degraded" && break; sleep 1; done
+for _ in $(seq 1 60); do grep -qE "running|degraded" <<< "$(docker exec "$SRV" systemctl is-system-running 2>/dev/null)" && break; sleep 1; done
 docker exec "$SRV" mkdir -p /srv/debs /etc/awg-manager
 for f in "${DEBS[@]}" SHA256SUMS SHA256SUMS.asc; do docker cp "$WORK/www/assets/$f" "$SRV:/srv/debs/$f"; done
 docker cp "$WORK/test.gpg" "$SRV:/etc/awg-manager/stand-test-key.gpg"

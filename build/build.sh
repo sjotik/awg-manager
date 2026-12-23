@@ -55,7 +55,7 @@ Environment=WG_SUDO=1"
     local opt="$stage/opt/$pkg"
     mkdir -p "$opt/bin" "$opt/lib" "$stage/usr/bin" "$stage/lib/systemd/system" "$stage/DEBIAN"
 
-    cp -r src/vpnmanager "$opt/lib/"
+    cp -R src/vpnmanager "$opt/lib/"
     find "$opt/lib" -name '__pycache__' -prune -exec rm -rf {} +
 
     subst() {

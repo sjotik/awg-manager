@@ -29,7 +29,7 @@ async function loadConfig() {
     const r = await api(`clients/${name.value}/config`)
     config.value = r.config
     qr.value = r.config ? fileUrl(`clients/${name.value}/qr.svg`, { t: Date.now() }) : null
-  } catch (e) { config.value = '' }
+  } catch { config.value = '' }
 }
 watch(name, () => { config.value = null; stats.value = null; loadConfig() }, { immediate: true })
 watch(tab, async (v) => {

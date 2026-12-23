@@ -48,8 +48,8 @@ case "${1:-}" in
     # public panel: HTTPS (self-signed), secret path; 127.0.0.1 is the name the browser uses
     srv "$PKG web public --port $PORT --host 127.0.0.1"
     docker rm -f vpnm-webproxy >/dev/null 2>&1 || true
-    docker run -d --name vpnm-webproxy --network vpnt-wan -p 127.0.0.1:$PORT:$PORT alpine/socat \
-        tcp-listen:$PORT,fork,reuseaddr tcp:172.22.0.10:$PORT >/dev/null
+    docker run -d --name vpnm-webproxy --network vpnt-wan -p "127.0.0.1:$PORT:$PORT" alpine/socat \
+        "tcp-listen:$PORT,fork,reuseaddr" "tcp:172.22.0.10:$PORT" >/dev/null
     ;;
   reload)
     install_deb

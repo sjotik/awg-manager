@@ -24,7 +24,8 @@ RU = {
     "install_hint": "Ответ 0 на любой вопрос — выход без изменений.",
     "q_lang": "Language / Язык: 1. English  2. Русский  (0 — exit / выход)",
     "bad_lang": "1 = English, 2 = Русский",
-    "reinstall_warning": "Переустановка создаст новые ключи сервера: все выданные клиентам конфиги перестанут работать.",
+    "reinstall_warning": ("Переустановка создаст новые ключи сервера: все выданные клиентам конфиги перестанут "
+                          "работать."),
     "q_reinstall": "Переустановить?",
     "cancelled": "Отменено.",
     "q_subnet": "VPN подсеть",
@@ -56,7 +57,8 @@ RU = {
     "setup_next": "Добавить клиента: {} add ИМЯ",
     "restore_bad_value": "архив {}: недопустимое значение ({}), ничего не изменено",
     "restore_too_big": "архив {}: распакованные файлы больше {} МБ, ничего не изменено",
-    "restore_hooks": "архив {}: в конфиге сервера чужие команды, они выполнились бы от root:\n  {}\nНичего не изменено. Если это ваш архив и команды ваши: restore ФАЙЛ --trust",
+    "restore_hooks": ("архив {}: в конфиге сервера чужие команды, они выполнились бы от root:\n  {}\nНичего не "
+                      "изменено. Если это ваш архив и команды ваши: restore ФАЙЛ --trust"),
     "restore_hooks_trusted": "восстанавливаются чужие команды конфига сервера (--trust):\n  {}",
     # web panel
     "q_web_intro": "Веб-панель управления:",
@@ -123,13 +125,16 @@ RU = {
     "svc_removed": "{} удалён вместе с настройками и клиентами (журнал: {})",
     "svc_remove_failed": "{}: удалить не удалось, журнал: {}",
     "no_service": "сервис не выбран или не установлен",
-    "panel_installing": "Веб-панель — отдельный пакет awg-manager-panel: скачиваю {} из релизов проекта, проверяю подпись…",
+    "panel_installing": ("Веб-панель — отдельный пакет awg-manager-panel: скачиваю {} из релизов проекта, проверяю "
+                         "подпись…"),
     "panel_install_failed": "пакет панели не установился, журнал: {}",
-    "panel_not_installed": "Веб-панель не установлена. Включить (пакет панели поставится сам): {0} web local | {0} web public",
+    "panel_not_installed": ("Веб-панель не установлена. Включить (пакет панели поставится сам): {0} web local | {0} "
+                            "web public"),
     "panel_not_installed_err": "веб-панель не установлена: {} web local | web public",
     "panel_already": "Веб-панель уже включена и управляет этим сервисом: {}",
     "panel_install_later": "Панель не установлена: {}. VPN настроен; поставить панель позже: {} web local",
-    "panel_enable_failed": "Панель не включилась: {}. Включить вручную: awg-manager-panel local | awg-manager-panel public",
+    "panel_enable_failed": ("Панель не включилась: {}. Включить вручную: awg-manager-panel local | awg-manager-panel "
+                            "public"),
     "panel_help": """{prog} — веб-панель для awg-manager и wg-manager (одна на сервер)
 
   {prog}                         состояние панели и сервисов
@@ -149,12 +154,14 @@ RU = {
   --json  ответ в JSON     --lang ru|en  язык     -y  без вопросов""",
     "web_off": "Веб-панель выключена.",
     "web_not_set": "веб-панель ещё не настраивалась: {} web local | web public",
-    "web_status_off": "Веб-панель выключена. Включить: {0} web local (через SSH-туннель) или {0} web public (из интернета, HTTPS)",
+    "web_status_off": ("Веб-панель выключена. Включить: {0} web local (через SSH-туннель) или {0} web public (из "
+                       "интернета, HTTPS)"),
     "web_status": "Веб-панель: {}\n  адрес: {}\n  служба: {}",
     "web_user": "  логин: {}",
     "web_mode_local": "только с этого сервера (127.0.0.1)",
     "web_mode_public": "из интернета (HTTPS)",
-    "web_tunnel": "  вход с вашего компьютера: ssh -L {}:127.0.0.1:{} root@СЕРВЕР, затем в браузере http://127.0.0.1:{}/{}/",
+    "web_tunnel": ("  вход с вашего компьютера: ssh -L {}:127.0.0.1:{} root@СЕРВЕР, затем в браузере "
+                   "http://127.0.0.1:{}/{}/"),
     "web_fingerprint": "  отпечаток сертификата (SHA-256), сверьте в браузере при первом входе:\n  {}",
     "web_hosts": "  панель отвечает на имена: {} (добавить: {} web public --host ИМЯ)",
     "running": "работает",
@@ -172,13 +179,15 @@ RU = {
     "no_clients": "Клиентов нет.",
     "client_not_found": "клиент {} не найден",
     "client_conf_missing": "конфиг клиента {} не найден",
-    "no_private_key": "у клиента {} нет приватного ключа (подхвачен из старой установки): выпустите новый конфиг командой {} reissue {}",
+    "no_private_key": ("у клиента {} нет приватного ключа (подхвачен из старой установки): выпустите новый конфиг "
+                       "командой {} reissue {}"),
     "client_removed": "Клиент {} удалён.",
     "q_confirm_remove": "Удалить клиента {}?",
     "uninstall_not_pkg": "{} не установлен как пакет: удалять нечего",
     "q_keep_data": "Сохранить конфиги, ключи и историю трафика в {}? (их подхватит повторная установка пакета)",
     "q_confirm_uninstall": "Удалить пакет {}? VPN остановится, данные останутся.",
-    "q_confirm_purge": "Удалить пакет {} ВМЕСТЕ С ДАННЫМИ? Ключи сервера и всех клиентов будут удалены (копия — в /root).",
+    "q_confirm_purge": ("Удалить пакет {} ВМЕСТЕ С ДАННЫМИ? Ключи сервера и всех клиентов будут удалены (копия — в "
+                        "/root)."),
     "uninstalling": "Удаление пакета {}...",
     "uninstalling_purge": "Удаление пакета {} вместе с данными...",
     "uninstall_dpkg_busy": "менеджер пакетов занят другой установкой, повторите позже: {}",
@@ -196,7 +205,8 @@ RU = {
     "import_failed_rollback": "своя служба не запустилась — возвращаю штатную",
     "import_done": "Подхвачено пиров: {} из {}. Работает служба {}; исходный конфиг не тронут.",
     "import_endpoint": "Адрес сервера для новых клиентов: {} (изменить: {} config set endpoint АДРЕС)",
-    "import_no_keys": "У подхваченных клиентов нет приватных ключей: конфиг и QR им не показать; при потере конфига — {} reissue ИМЯ",
+    "import_no_keys": ("У подхваченных клиентов нет приватных ключей: конфиг и QR им не показать; при потере конфига "
+                       "— {} reissue ИМЯ"),
     "import_no_rollback": "подхвата не было: откатывать нечего",
     "import_rolled_back": "Откат выполнен: снова работает {} с {}.",
     "q_confirm_reissue": "Выпустить новые ключи клиенту {}? Его старый конфиг перестанет работать.",
@@ -261,7 +271,8 @@ RU = {
   backup [ФАЙЛ]          резервная копия
   restore ФАЙЛ [--trust] восстановление из копии (--trust — разрешить свои команды PostUp в конфиге)
   web [off|local|public|login|path]   веб-панель: состояние, выключить, только 127.0.0.1 (SSH-туннель),
-                         из интернета (HTTPS) [--port N] [--cert Ф --key Ф] [--host ИМЯ]; логин и пароль; новый адрес
+                         из интернета (HTTPS) [--port N] [--cert Ф --key Ф] [--host ИМЯ];
+                         логин и пароль; новый адрес
   web allow [add|remove|set IP…|clear]   с каких адресов открывается панель (пусто — с любых)
   update [check|install] новая версия из релизов проекта: проверить, установить (подпись проверяется)
   restart | start | stop служба (restart и stop разрывают подключения)
@@ -303,10 +314,12 @@ RU = {
     "cascade_turned_on": "Каскад включён: клиенты выходят в интернет только через outbound'ы.",
     "cascade_turned_off": "Каскад выключен: клиенты выходят в интернет напрямую.",
     "cascade_some_down": "outbound'ов не поднято: {}; их соединения блокируются (состояние: {} outbound list)",
-    "ob_last_cascade": "{0} — последний outbound, а каскад включён: без outbound'ов клиенты каскада остались бы без интернета. Сначала выключите каскад: {1} cascade off (спросит, куда перевести клиентов)",
+    "ob_last_cascade": ("{0} — последний outbound, а каскад включён: без outbound'ов клиенты каскада остались бы без "
+                        "интернета. Сначала выключите каскад: {1} cascade off (спросит, куда перевести клиентов)"),
     "help_balancer": """
   balancer [ping|random|roundrobin|load]   режим выбора outbound'а для новых соединений""",
-    "cfg_probe_targets": "адреса проб outbound'ов каскада (1–4 IPv4 или имени хоста через запятую, не адреса этого сервера)",
+    "cfg_probe_targets": ("адреса проб outbound'ов каскада (1–4 IPv4 или имени хоста через запятую, не адреса этого "
+                          "сервера)"),
     "bal_mode_ping": "по пингу (самый быстрый)",
     "bal_mode_random": "случайный",
     "bal_mode_roundrobin": "по кругу",
@@ -352,7 +365,8 @@ RU = {
     "ob_geo_set": "{}: страна {} (задана вручную)",
     "ob_geo_auto": "{}: страна снова определяется автоматически (сервисы сейчас не ответили — повтор позже)",
     "ob_geo_found": "{}: страна {} (определена по IP сервера)",
-    "ob_header": ["ИМЯ", "СТРАНА", "ИНТЕРФЕЙС", "ПРОТОКОЛ", "СЕРВЕР", "СОСТОЯНИЕ", "ПОДКЛЮЧЕНИЕ", "ПРИНЯТО", "ОТПРАВЛЕНО", "ДОБАВЛЕН"],
+    "ob_header": ["ИМЯ", "СТРАНА", "ИНТЕРФЕЙС", "ПРОТОКОЛ", "СЕРВЕР", "СОСТОЯНИЕ", "ПОДКЛЮЧЕНИЕ", "ПРИНЯТО",
+                  "ОТПРАВЛЕНО", "ДОБАВЛЕН"],
     # client route
     "help_route": """
   route [ИМЯ]            маршрут клиентов: настроенный и что действует сейчас
@@ -360,7 +374,8 @@ RU = {
                          сменить маршрут (несколько клиентов — всё или ничего); резерв — что делать,
                          когда outbound клиента мёртв (по умолчанию blocked)
   route ИМЯ [ИМЯ ...] --fallback blocked|cascade|direct   сменить только резерв""",
-    "help_add_route": "\n                         [--route cascade|direct|OUTBOUND] [--fallback blocked|cascade|direct]",
+    "help_add_route": ("\n                         [--route cascade|direct|OUTBOUND] [--fallback "
+                       "blocked|cascade|direct]"),
     "route_header": ["КЛИЕНТ", "МАРШРУТ", "ПРИ ОТКАЗЕ", "СЕЙЧАС"],
     "list_route": "МАРШРУТ",
     "route_mode_cascade": "каскад",
@@ -379,30 +394,41 @@ RU = {
     "route_set_fb": "Маршрут {}: {}, при отказе — {}.",
     "route_now": "{}: сейчас {}",
     "client_route": "Маршрут: {}",
-    "route_direct_warn": "{} выходит в интернет с адреса этого сервера, мимо каскада (NAT в интернет — правила сервера)",
+    "route_direct_warn": ("{} выходит в интернет с адреса этого сервера, мимо каскада (NAT в интернет — правила "
+                          "сервера)"),
     "route_fallback_direct_warn": "при отказе {1} клиент {0} выйдет в интернет с адреса этого сервера",
-    "route_saved_inactive": "{}: каскад выключен, маршрут cascade действует, когда каскад включён; пока клиент выходит напрямую",
+    "route_saved_inactive": ("{}: каскад выключен, маршрут cascade действует, когда каскад включён; пока клиент "
+                             "выходит напрямую"),
     "route_cascade_off_note": "Каскад выключен: маршрут cascade действует, когда каскад включён (пока — напрямую).",
-    "route_client_ambiguous": "«{0}» — и клиент, и маршрут: непонятно, менять резерв или назначать маршрут. Для смены только резерва не указывайте его последним",
-    "route_ambiguous": "«{0}» — и маршрут, и имя outbound'а из прежней версии, выбрать одно из двух молча нельзя. Пересоздайте outbound {0} под другим именем (команды — в outbound list) и повторите",
+    "route_client_ambiguous": ("«{0}» — и клиент, и маршрут: непонятно, менять резерв или назначать маршрут. Для "
+                               "смены только резерва не указывайте его последним"),
+    "route_ambiguous": ("«{0}» — и маршрут, и имя outbound'а из прежней версии, выбрать одно из двух молча нельзя. "
+                        "Пересоздайте outbound {0} под другим именем (команды — в outbound list) и повторите"),
     "route_bad_value": "{} не годится как маршрут: cascade, direct или имя outbound'а",
     "route_ob_not_found": "outbound {} не найден (есть: {})",
     "route_fallback_needs_outbound": "резерв (--fallback) задаётся только клиенту, закреплённому за outbound'ом: {}",
     "route_no_ipv4": "у клиента {} нет IPv4-адреса: его маршрут не действует",
-    "route_overlap": "адреса клиента {} пересекаются с адресами другого клиента с особым маршрутом: его маршрут не действует",
+    "route_overlap": ("адреса клиента {} пересекаются с адресами другого клиента с особым маршрутом: его маршрут не "
+                      "действует"),
     "route_plan_failed": "маршруты клиентов не прочитаны ({}): все клиенты — в общем потоке каскада",
     "ob_name_reserved": "имя {} занято: cascade, direct и blocked — маршруты клиентов. Выберите другое",
     "ob_pinned": "за outbound'ом {} закреплены клиенты: {}. Сначала смените их маршрут, например: {} route {} cascade",
     "ob_pinned_n": "клиентов: {}",
-    "ob_reserved_legacy": "outbound {0} назван так же, как маршрут клиента: закрепить за ним клиента нельзя. Пересоздайте его под другим именем: cp {1} /root/ob.conf; {2} outbound remove {0}; {2} outbound add НОВОЕ_ИМЯ --conf /root/ob.conf",
-    "cascade_off_pinned_v": "выключен (балансер не работает), закреплённых за outbound'ами клиентов {} — для них правила стоят",
+    "ob_reserved_legacy": ("outbound {0} назван так же, как маршрут клиента: закрепить за ним клиента нельзя. "
+                           "Пересоздайте его под другим именем: cp {1} /root/ob.conf; {2} outbound remove {0}; {2} "
+                           "outbound add НОВОЕ_ИМЯ --conf /root/ob.conf"),
+    "cascade_off_pinned_v": ("выключен (балансер не работает), закреплённых за outbound'ами клиентов {} — для них "
+                             "правила стоят"),
     "cascade_no_rules_pinned": "правила не стоят, закреплённые клиенты могут выходить напрямую",
     "cascade_routes_v": "клиенты: напрямую {}, через свой outbound {}",
     "cascade_routes_blocked_v": "заблокировано {}",
     "cascade_routes_fb_v": "на резерве {}",
-    "cascade_turned_on_direct": "клиентов с маршрутом direct: {}, они выходят напрямую, мимо каскада (сменить: {} route ИМЯ cascade)",
-    "cascade_turned_off_pinned": "Каскад выключен: балансер не работает; закреплённые за outbound'ами клиенты ({}) выходят через свои outbound'ы, остальные — напрямую.",
-    "cascade_off_need_to": "у клиентов ({}) маршрут cascade: укажите, куда их направить — {} cascade off --to direct|OUTBOUND (маршрут сменится насовсем)",
+    "cascade_turned_on_direct": ("клиентов с маршрутом direct: {}, они выходят напрямую, мимо каскада (сменить: {} "
+                                 "route ИМЯ cascade)"),
+    "cascade_turned_off_pinned": ("Каскад выключен: балансер не работает; закреплённые за outbound'ами клиенты ({}) "
+                                  "выходят через свои outbound'ы, остальные — напрямую."),
+    "cascade_off_need_to": ("у клиентов ({}) маршрут cascade: укажите, куда их направить — {} cascade off --to "
+                            "direct|OUTBOUND (маршрут сменится насовсем)"),
     "cascade_off_q_to": "Клиентов с маршрутом cascade: {}. Куда их направить? Маршрут сменится насовсем.",
     "cascade_off_moved": "Маршрут клиентов ({}) сменён на «{}».",
     "q_number": "Номер",
@@ -441,7 +467,8 @@ RU = {
     "st_collect_v": "каждые {}, последний снимок {}, следующая проверка {}",
     "st_engine": "Движок",
     "q_engine_intro": "Как запускать AmneziaWG:",
-    "engine_opt_kernel": "модуль ядра — быстрее всего (сборка на сервере через DKMS: ~700 МБ на диске, несколько минут)",
+    "engine_opt_kernel": ("модуль ядра — быстрее всего (сборка на сервере через DKMS: ~700 МБ на диске, несколько "
+                          "минут)"),
     "engine_opt_userspace": "amneziawg-go из пакета (userspace) — без сборки",
     "engine_opt_build": "свежая сборка amneziawg-go на сервере (нужно ~300 МБ памяти и несколько минут)",
     "engine_unavailable": "недоступно:",
@@ -453,7 +480,8 @@ RU = {
     "kmod_container": "сервер — контейнер ({}): загружать модули ядра в нём нельзя",
     "kmod_modules_disabled": "загрузка модулей ядра запрещена (kernel.modules_disabled = 1)",
     "kmod_secure_boot": "включена Secure Boot: ядро не загрузит неподписанный модуль",
-    "kmod_reboot_first": "ядро обновлено, но сервер не перезагружен (работает {}, установлено {}): перезагрузите сервер и повторите",
+    "kmod_reboot_first": ("ядро обновлено, но сервер не перезагружен (работает {}, установлено {}): перезагрузите "
+                          "сервер и повторите"),
     "kmod_no_headers": "в репозиториях нет заголовков для ядра {} (пакет {})",
     "kmod_disk": "мало места на диске: свободно {} МБ, нужно {} МБ",
     "kmod_no_source": "в пакете нет исходников модуля ({})",
@@ -465,7 +493,8 @@ RU = {
     "kmod_build_failed": "модуль ядра не собрался:\n{}\nПолный журнал: {}",
     "kmod_load_failed": "модуль собран, но не загрузился:\n{}",
     "kmod_removed": "Модуль ядра удалён.",
-    "kmod_left_pkgs": "Пакеты для сборки (dkms, заголовки ядра, компилятор) оставлены: ими может пользоваться что-то ещё. Убрать: apt purge dkms && apt autoremove",
+    "kmod_left_pkgs": ("Пакеты для сборки (dkms, заголовки ядра, компилятор) оставлены: ими может пользоваться что-то "
+                       "ещё. Убрать: apt purge dkms && apt autoremove"),
     "kmod_foreign": "Модуль amneziawg уже установлен другим пакетом ({}): используется он, свой не собираю.",
     "kmod_setup_failed": "модуль ядра не используется, работает amneziawg-go. Причина: {}",
     "kmod_upgraded": "Собрана новая версия модуля ядра ({}); она заработает после «{} restart» или перезагрузки.",
@@ -473,8 +502,10 @@ RU = {
     "q_engine_switch": "Переключить на «{}»? VPN перезапустится, подключения прервутся на несколько секунд.",
     "engine_build_failed": "свежая сборка amneziawg-go не удалась, движок не изменён",
     "engine_switched": "Готово: работает {}.",
-    "engine_kernel_not_running": "модуль собран, но интерфейс поднят не на нём: смотрите «journalctl -u awg-manager@*» и «dkms status»",
-    "engine_foreign_kernel": "в системе есть модуль ядра из другого пакета ({}): awg-quick всегда выбирает модуль ядра, если он есть",
+    "engine_kernel_not_running": ("модуль собран, но интерфейс поднят не на нём: смотрите «journalctl -u "
+                                  "awg-manager@*» и «dkms status»"),
+    "engine_foreign_kernel": ("в системе есть модуль ядра из другого пакета ({}): awg-quick всегда выбирает модуль "
+                              "ядра, если он есть"),
     "st_kernel": "ядро {}",
     "st_kmod_not_built": "для ядра {} модуль не собран",
     "st_kmod_not_loaded": "модуль не загружен",
@@ -548,7 +579,8 @@ EN = {
     "setup_next": "Add a client: {} add NAME",
     "restore_bad_value": "archive {}: invalid value ({}), nothing changed",
     "restore_too_big": "archive {}: unpacked files exceed {} MB, nothing changed",
-    "restore_hooks": "archive {}: the server config contains foreign commands that would run as root:\n  {}\nNothing changed. If this is your archive and these are your commands: restore FILE --trust",
+    "restore_hooks": ("archive {}: the server config contains foreign commands that would run as root:\n  {}\nNothing "
+                      "changed. If this is your archive and these are your commands: restore FILE --trust"),
     "restore_hooks_trusted": "restoring foreign server config commands (--trust):\n  {}",
     # web panel
     "q_web_intro": "Web control panel:",
@@ -595,7 +627,8 @@ EN = {
     "update_too_big": "update file too large: {}",
     "update_not_newer": "nothing to update: {} installed, latest {}",
     "update_unsigned": "release {} is not signed; installation cancelled",
-    "update_bad_signature": "the signature of release {} does not verify with the key in the package; installation cancelled",
+    "update_bad_signature": ("the signature of release {} does not verify with the key in the package; installation "
+                             "cancelled"),
     "update_bad_sum": "the checksum of {} does not match the signed one; installation cancelled",
     "update_no_asset": "release {} has no package {}",
     "update_no_key": "this build has no release verification key; update the package manually",
@@ -615,13 +648,16 @@ EN = {
     "svc_removed": "{} removed together with its settings and clients (log: {})",
     "svc_remove_failed": "{}: removal failed, log: {}",
     "no_service": "no service selected or it is not installed",
-    "panel_installing": "The web panel is a separate package, awg-manager-panel: downloading {} from the project releases, checking the signature…",
+    "panel_installing": ("The web panel is a separate package, awg-manager-panel: downloading {} from the project "
+                         "releases, checking the signature…"),
     "panel_install_failed": "the panel package did not install, log: {}",
-    "panel_not_installed": "The web panel is not installed. Enable it (the panel package installs itself): {0} web local | {0} web public",
+    "panel_not_installed": ("The web panel is not installed. Enable it (the panel package installs itself): {0} web "
+                            "local | {0} web public"),
     "panel_not_installed_err": "the web panel is not installed: {} web local | web public",
     "panel_already": "The web panel is already on and manages this service: {}",
     "panel_install_later": "The panel was not installed: {}. The VPN is set up; install the panel later: {} web local",
-    "panel_enable_failed": "The panel did not start: {}. Enable it by hand: awg-manager-panel local | awg-manager-panel public",
+    "panel_enable_failed": ("The panel did not start: {}. Enable it by hand: awg-manager-panel local | "
+                            "awg-manager-panel public"),
     "panel_help": """{prog} — web panel for awg-manager and wg-manager (one per server)
 
   {prog}                         panel and services state
@@ -641,12 +677,14 @@ EN = {
   --json  JSON output     --lang ru|en  language     -y  no questions""",
     "web_off": "The web panel is off.",
     "web_not_set": "the web panel has not been set up yet: {} web local | web public",
-    "web_status_off": "The web panel is off. Enable: {0} web local (through an SSH tunnel) or {0} web public (from the internet, HTTPS)",
+    "web_status_off": ("The web panel is off. Enable: {0} web local (through an SSH tunnel) or {0} web public (from "
+                       "the internet, HTTPS)"),
     "web_status": "Web panel: {}\n  address: {}\n  service: {}",
     "web_user": "  login: {}",
     "web_mode_local": "from this server only (127.0.0.1)",
     "web_mode_public": "from the internet (HTTPS)",
-    "web_tunnel": "  from your computer: ssh -L {}:127.0.0.1:{} root@SERVER, then open http://127.0.0.1:{}/{}/ in the browser",
+    "web_tunnel": ("  from your computer: ssh -L {}:127.0.0.1:{} root@SERVER, then open http://127.0.0.1:{}/{}/ in "
+                   "the browser"),
     "web_fingerprint": "  certificate fingerprint (SHA-256), compare it in the browser on the first visit:\n  {}",
     "web_hosts": "  the panel answers to: {} (add one: {} web public --host NAME)",
     "running": "running",
@@ -663,31 +701,36 @@ EN = {
     "no_clients": "No clients.",
     "client_not_found": "client {} not found",
     "client_conf_missing": "config of client {} not found",
-    "no_private_key": "client {} has no private key (taken over from a previous installation): issue a new config with {} reissue {}",
+    "no_private_key": ("client {} has no private key (taken over from a previous installation): issue a new config "
+                       "with {} reissue {}"),
     "client_removed": "Client {} removed.",
     "q_confirm_remove": "Remove client {}?",
     "uninstall_not_pkg": "{} is not installed as a package: nothing to remove",
     "q_keep_data": "Keep configs, keys and traffic history in {}? (a reinstall of the package picks them up)",
     "q_confirm_uninstall": "Remove package {}? The VPN stops, the data stays.",
-    "q_confirm_purge": "Remove package {} TOGETHER WITH ITS DATA? Server and client keys will be deleted (a copy goes to /root).",
+    "q_confirm_purge": ("Remove package {} TOGETHER WITH ITS DATA? Server and client keys will be deleted (a copy "
+                        "goes to /root)."),
     "uninstalling": "Removing package {}...",
     "uninstalling_purge": "Removing package {} with its data...",
     "uninstall_dpkg_busy": "the package manager is busy with another installation, try again later: {}",
     "uninstall_failed": "removal failed: {}",
     "uninstalled": "Package {} removed. The data is kept in {}.",
     "uninstalled_purge": "Package {} removed with its data; a copy was saved to /root.",
-    "import_other_manager": "the config is managed by another program ({}): stop it first, otherwise changes will be overwritten",
+    "import_other_manager": ("the config is managed by another program ({}): stop it first, otherwise changes will be "
+                             "overwritten"),
     "import_none": "no configs to take over in {}",
     "import_many": "several configs found ({}): choose one with --conf",
     "import_bad_conf": "{}: no PrivateKey, ListenPort or IPv4 Address (for AmneziaWG also the obfuscation parameters)",
     "import_found": "Found {} peers in {}. Name them (Enter keeps the suggestion).",
     "import_peer": "  key {}  addresses {}  last handshake {}  traffic {}",
     "q_import_name": "Name",
-    "import_saveconfig": "the config had SaveConfig = true: removed, otherwise the service would overwrite the manager's changes",
+    "import_saveconfig": ("the config had SaveConfig = true: removed, otherwise the service would overwrite the "
+                          "manager's changes"),
     "import_failed_rollback": "the manager's service failed to start, restoring the original one",
     "import_done": "Took over {} peers from {}. Service {} is running; the original config is untouched.",
     "import_endpoint": "Server address for new clients: {} (change: {} config set endpoint ADDRESS)",
-    "import_no_keys": "Taken-over clients have no private keys: their config and QR cannot be shown; if a config is lost — {} reissue NAME",
+    "import_no_keys": ("Taken-over clients have no private keys: their config and QR cannot be shown; if a config is "
+                       "lost — {} reissue NAME"),
     "import_no_rollback": "nothing was taken over: nothing to roll back",
     "import_rolled_back": "Rolled back: {} is running again with {}.",
     "q_confirm_reissue": "Issue new keys for client {}? Their old config will stop working.",
@@ -726,7 +769,8 @@ EN = {
     "stats_header": ["CLIENT", "DOWNLOADED", "UPLOADED", "TOTAL"],
     "total": "TOTAL",
     "removed_mark": "{} (removed)",
-    "note_dir": "Downloaded: traffic from the server to the client (server tx). Uploaded: from the client to the server (server rx).",
+    "note_dir": ("Downloaded: traffic from the server to the client (server tx). Uploaded: from the client to the "
+                 "server (server rx)."),
     "note_units": "Binary units: 1 MiB = 1,048,576 bytes, 1 GiB = 1,073,741,824 bytes, 1 TiB = 1024 GiB.",
     "help": """Usage: {prog} [COMMAND] [arguments] [options]
 Without a command: interactive menu.
@@ -749,7 +793,8 @@ Without a command: interactive menu.
   backup [FILE]          create a backup
   restore FILE [--trust] restore from a backup (--trust — allow your own PostUp commands in the config)
   web [off|local|public|login|path]   web panel: status, turn off, 127.0.0.1 only (SSH tunnel),
-                         from the internet (HTTPS) [--port N] [--cert F --key F] [--host NAME]; login and password; new address
+                         from the internet (HTTPS) [--port N] [--cert F --key F] [--host NAME];
+                         login and password; new address
   web allow [add|remove|set IP…|clear]   which addresses may open the panel (empty: any)
   update [check|install] new version from the project releases: check, install (signature verified)
   restart | start | stop service (restart and stop drop connections)
@@ -775,7 +820,8 @@ Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
     "ob_need_sections": "exactly one [Interface] and one [Peer] section are required",
     "ob_no_key": "missing {}",
     "ob_no_ipv4": "Address has no IPv4 address",
-    "ob_dropped": "not taken from the config: {} (the cascade sets routes itself, commands from the config are never run)",
+    "ob_dropped": ("not taken from the config: {} (the cascade sets routes itself, commands from the config are never "
+                   "run)"),
     "help_cascade": """
   cascade [on|off [--to direct|OUTBOUND]]
                          cascade: clients reach the internet only through outbounds; when turning it off,
@@ -785,16 +831,20 @@ Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
     "cascade_on_v": "on, outbounds {}, up {}",
     "cascade_no_rules": "rules are not in place, clients may go out directly (restore: {} cascade on)",
     "cascade_rule_failed": "failed to set the cascade ip rule: {}",
-    "cascade_blocks_vpn": "{}; the VPN is not started so that clients do not go out directly (turn the cascade off: {} cascade off)",
+    "cascade_blocks_vpn": ("{}; the VPN is not started so that clients do not go out directly (turn the cascade off: "
+                           "{} cascade off)"),
     "cascade_no_outbounds": "no outbounds: add at least one first ({} outbound add NAME --conf FILE)",
     "cascade_nft_failed": "failed to set the cascade rules: {}",
     "cascade_turned_on": "Cascade is on: clients reach the internet only through outbounds.",
     "cascade_turned_off": "Cascade is off: clients reach the internet directly.",
     "cascade_some_down": "outbounds not up: {}; their connections are blocked (state: {} outbound list)",
-    "ob_last_cascade": "{0} is the last outbound and the cascade is on: without outbounds the cascade clients would have no internet. Turn the cascade off first: {1} cascade off (it asks where to move the clients)",
+    "ob_last_cascade": ("{0} is the last outbound and the cascade is on: without outbounds the cascade clients would "
+                        "have no internet. Turn the cascade off first: {1} cascade off (it asks where to move the "
+                        "clients)"),
     "help_balancer": """
   balancer [ping|random|roundrobin|load]   how an outbound is chosen for new connections""",
-    "cfg_probe_targets": "cascade outbound probe addresses (1–4 IPv4 addresses or host names, comma-separated, not this server's addresses)",
+    "cfg_probe_targets": ("cascade outbound probe addresses (1–4 IPv4 addresses or host names, comma-separated, not "
+                          "this server's addresses)"),
     "bal_mode_ping": "by ping (fastest)",
     "bal_mode_random": "random",
     "bal_mode_roundrobin": "round robin",
@@ -840,7 +890,8 @@ Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
     "ob_geo_set": "{}: country {} (set manually)",
     "ob_geo_auto": "{}: the country is detected automatically again (the services did not answer — will retry later)",
     "ob_geo_found": "{}: country {} (detected from the server IP)",
-    "ob_header": ["NAME", "COUNTRY", "INTERFACE", "PROTOCOL", "SERVER", "STATE", "HANDSHAKE", "RECEIVED", "SENT", "ADDED"],
+    "ob_header": ["NAME", "COUNTRY", "INTERFACE", "PROTOCOL", "SERVER", "STATE", "HANDSHAKE", "RECEIVED", "SENT",
+                  "ADDED"],
     # client route
     "help_route": """
   route [NAME]           client routes: configured and what is in effect now
@@ -848,7 +899,8 @@ Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
                          change the route (several clients: all or nothing); the fallback is what to do
                          when the client's outbound is dead (blocked by default)
   route NAME [NAME ...] --fallback blocked|cascade|direct   change only the fallback""",
-    "help_add_route": "\n                         [--route cascade|direct|OUTBOUND] [--fallback blocked|cascade|direct]",
+    "help_add_route": ("\n                         [--route cascade|direct|OUTBOUND] [--fallback "
+                       "blocked|cascade|direct]"),
     "route_header": ["CLIENT", "ROUTE", "ON FAILURE", "NOW"],
     "list_route": "ROUTE",
     "route_mode_cascade": "cascade",
@@ -867,12 +919,17 @@ Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
     "route_set_fb": "Route of {}: {}, on failure: {}.",
     "route_now": "{}: now {}",
     "client_route": "Route: {}",
-    "route_direct_warn": "{} reaches the internet from this server's address, bypassing the cascade (NAT to the internet is up to the server's rules)",
+    "route_direct_warn": ("{} reaches the internet from this server's address, bypassing the cascade (NAT to the "
+                          "internet is up to the server's rules)"),
     "route_fallback_direct_warn": "if {1} fails, client {0} will reach the internet from this server's address",
-    "route_saved_inactive": "{}: the cascade is off; the cascade route takes effect when it is on, until then the client goes out directly",
+    "route_saved_inactive": ("{}: the cascade is off; the cascade route takes effect when it is on, until then the "
+                             "client goes out directly"),
     "route_cascade_off_note": "The cascade is off: the cascade route takes effect when it is on (until then: direct).",
-    "route_client_ambiguous": "\"{0}\" is both a client and a route: unclear whether to change the fallback or set the route. To change only the fallback, do not put it last",
-    "route_ambiguous": "\"{0}\" is both a route and the name of an outbound from an earlier version; picking one silently is not possible. Re-add outbound {0} under another name (see outbound list for the commands) and try again",
+    "route_client_ambiguous": ("\"{0}\" is both a client and a route: unclear whether to change the fallback or set "
+                               "the route. To change only the fallback, do not put it last"),
+    "route_ambiguous": ("\"{0}\" is both a route and the name of an outbound from an earlier version; picking one "
+                        "silently is not possible. Re-add outbound {0} under another name (see outbound list for the "
+                        "commands) and try again"),
     "route_bad_value": "{} is not a valid route: cascade, direct or an outbound name",
     "route_ob_not_found": "outbound {} not found (available: {})",
     "route_fallback_needs_outbound": "a fallback (--fallback) is only for a client pinned to an outbound: {}",
@@ -882,15 +939,21 @@ Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
     "ob_name_reserved": "the name {} is taken: cascade, direct and blocked are client routes. Choose another one",
     "ob_pinned": "clients are pinned to outbound {}: {}. Change their route first, for example: {} route {} cascade",
     "ob_pinned_n": "clients: {}",
-    "ob_reserved_legacy": "outbound {0} has the same name as a client route, so no client can be pinned to it. Re-add it under another name: cp {1} /root/ob.conf; {2} outbound remove {0}; {2} outbound add NEW_NAME --conf /root/ob.conf",
-    "cascade_off_pinned_v": "off (the balancer is not running), clients pinned to outbounds: {}, their rules are in place",
+    "ob_reserved_legacy": ("outbound {0} has the same name as a client route, so no client can be pinned to it. "
+                           "Re-add it under another name: cp {1} /root/ob.conf; {2} outbound remove {0}; {2} outbound "
+                           "add NEW_NAME --conf /root/ob.conf"),
+    "cascade_off_pinned_v": ("off (the balancer is not running), clients pinned to outbounds: {}, their rules are in "
+                             "place"),
     "cascade_no_rules_pinned": "rules are not in place, pinned clients may go out directly",
     "cascade_routes_v": "clients: direct {}, through their own outbound {}",
     "cascade_routes_blocked_v": "blocked {}",
     "cascade_routes_fb_v": "on fallback {}",
-    "cascade_turned_on_direct": "clients with the direct route: {}, they go out directly, bypassing the cascade (change: {} route NAME cascade)",
-    "cascade_turned_off_pinned": "Cascade is off: the balancer is not running; clients pinned to outbounds ({}) go through their outbounds, the rest go out directly.",
-    "cascade_off_need_to": "clients with the cascade route: {}; say where they should go: {} cascade off --to direct|OUTBOUND (the route changes permanently)",
+    "cascade_turned_on_direct": ("clients with the direct route: {}, they go out directly, bypassing the cascade "
+                                 "(change: {} route NAME cascade)"),
+    "cascade_turned_off_pinned": ("Cascade is off: the balancer is not running; clients pinned to outbounds ({}) go "
+                                  "through their outbounds, the rest go out directly."),
+    "cascade_off_need_to": ("clients with the cascade route: {}; say where they should go: {} cascade off --to "
+                            "direct|OUTBOUND (the route changes permanently)"),
     "cascade_off_q_to": "Clients with the cascade route: {}. Where should they go? The route changes permanently.",
     "cascade_off_moved": "Route of {} clients changed to \"{}\".",
     "q_number": "Number",
@@ -941,7 +1004,8 @@ Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
     "kmod_container": "the server is a container ({}): kernel modules cannot be loaded in it",
     "kmod_modules_disabled": "loading kernel modules is disabled (kernel.modules_disabled = 1)",
     "kmod_secure_boot": "Secure Boot is on: the kernel will not load an unsigned module",
-    "kmod_reboot_first": "the kernel was updated but the server was not rebooted (running {}, installed {}): reboot and try again",
+    "kmod_reboot_first": ("the kernel was updated but the server was not rebooted (running {}, installed {}): reboot "
+                          "and try again"),
     "kmod_no_headers": "the repositories have no headers for kernel {} (package {})",
     "kmod_disk": "not enough disk space: {} MB free, {} MB needed",
     "kmod_no_source": "the package has no module sources ({})",
@@ -953,22 +1017,29 @@ Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not configured""",
     "kmod_build_failed": "the kernel module failed to build:\n{}\nFull log: {}",
     "kmod_load_failed": "the module was built but failed to load:\n{}",
     "kmod_removed": "Kernel module removed.",
-    "kmod_left_pkgs": "Build packages (dkms, kernel headers, compiler) are kept: something else may use them. To remove: apt purge dkms && apt autoremove",
-    "kmod_foreign": "The amneziawg module is already installed by another package ({}): using it, not building our own.",
+    "kmod_left_pkgs": ("Build packages (dkms, kernel headers, compiler) are kept: something else may use them. To "
+                       "remove: apt purge dkms && apt autoremove"),
+    "kmod_foreign": ("The amneziawg module is already installed by another package ({}): using it, not building our "
+                     "own."),
     "kmod_setup_failed": "the kernel module is not used, amneziawg-go is running. Reason: {}",
     "kmod_upgraded": "A new kernel module version was built ({}); it takes effect after \"{} restart\" or a reboot.",
-    "kmod_postinst_failed": "the kernel module is not built: the VPN runs on amneziawg-go. To bring the module back: {} engine kernel",
+    "kmod_postinst_failed": ("the kernel module is not built: the VPN runs on amneziawg-go. To bring the module back: "
+                             "{} engine kernel"),
     "q_engine_switch": "Switch to \"{}\"? The VPN restarts, connections drop for a few seconds.",
     "engine_build_failed": "the fresh amneziawg-go build failed, the engine was not changed",
     "engine_switched": "Done: running {}.",
-    "engine_kernel_not_running": "the module is built but the interface does not use it: see \"journalctl -u awg-manager@*\" and \"dkms status\"",
-    "engine_foreign_kernel": "a kernel module from another package is present ({}): awg-quick always prefers the kernel module when there is one",
+    "engine_kernel_not_running": ("the module is built but the interface does not use it: see \"journalctl -u "
+                                  "awg-manager@*\" and \"dkms status\""),
+    "engine_foreign_kernel": ("a kernel module from another package is present ({}): awg-quick always prefers the "
+                              "kernel module when there is one"),
     "st_kernel": "kernel {}",
     "st_kmod_not_built": "the module is not built for kernel {}",
     "st_kmod_not_loaded": "the module is not loaded",
-    "st_kmod_fallback": "the kernel module is selected, but {} — amneziawg-go is running. To rebuild: awg-manager engine kernel",
+    "st_kmod_fallback": ("the kernel module is selected, but {} — amneziawg-go is running. To rebuild: awg-manager "
+                         "engine kernel"),
     "help_engine_cmd": "\n  engine [kernel|userspace|build]   how to run AmneziaWG: kernel module or userspace",
-    "kmod_upgrade_failed": "the new kernel module version ({}) failed to build, the previous one ({}) keeps working. Build log: {}",
+    "kmod_upgrade_failed": ("the new kernel module version ({}) failed to build, the previous one ({}) keeps working. "
+                            "Build log: {}"),
     "st_firewall": "Firewall",
     "st_fw_none": "no ufw or firewalld",
     "st_fw_not_managed": "rules left alone (imported installation)",

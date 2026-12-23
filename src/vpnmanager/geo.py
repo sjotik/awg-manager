@@ -97,7 +97,8 @@ def lookup(ip: str):
     """(code, source) from the first service that answers, or (None, None)."""
     for src, url, field in SERVICES:
         try:
-            req = urllib.request.Request(url.format(ip=ip), headers={"Accept": "application/json", "User-Agent": USER_AGENT})
+            req = urllib.request.Request(url.format(ip=ip),
+                                         headers={"Accept": "application/json", "User-Agent": USER_AGENT})
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
                 cc = str(json.loads(r.read(MAX_REPLY)).get(field, "")).upper()
         except (OSError, ValueError, http.client.HTTPException):

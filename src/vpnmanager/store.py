@@ -6,8 +6,7 @@ import os
 import re
 from datetime import date
 
-from . import FORMAT_VERSION
-from . import limits
+from . import FORMAT_VERSION, limits
 from .util import EXIT_NOT_CONFIGURED, Fail, atomic_write, read_kv, write_kv
 
 # CSV is read by position, so new fields go last. route/fallback: client route (route.py), empty = cascade

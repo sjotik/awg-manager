@@ -16,6 +16,7 @@ PUBLIC_IP_TIMEOUT = 5
 BUILD_MIN_RAM_KB = 1_000_000        # less RAM and no swap: add a temporary swap file for the build
 BUILD_SWAP_SIZE = "1G"
 BUILD_SWAP_FILE = "/swapfile-awg-build"
+DUMP_PEER_FIELDS = 8            # peer line of `wg show IFACE dump`; `wg show all dump` prefixes the interface
 
 
 # ---------- keys ----------
@@ -62,7 +63,7 @@ def dump(ctx, iface=None) -> dict:
     peers = {}
     for line in out.splitlines()[1:]:       # line 1 is the interface (holds the private key)
         f = line.split("\t")
-        if len(f) != 8:
+        if len(f) != DUMP_PEER_FIELDS:
             continue
         try:
             peers[f[0]] = {"endpoint": f[2], "handshake": int(f[4]), "rx": int(f[5]), "tx": int(f[6])}

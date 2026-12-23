@@ -59,8 +59,9 @@ def rename_peer(text: str, pubkey: str, new_name: str) -> str:
     out = []
     for b in _sections(text):
         if _is_peer(b, pubkey):
-            b = [b[0], f"# {new_name}", *(x for x in b[1:] if not x.lstrip().startswith("#"))]
-        out.extend(b)
+            out.extend([b[0], f"# {new_name}", *(x for x in b[1:] if not x.lstrip().startswith("#"))])
+        else:
+            out.extend(b)
     return normalize("\n".join(out))
 
 

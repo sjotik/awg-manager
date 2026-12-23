@@ -24,6 +24,7 @@ vm()   { ./vm.sh ssh "$1"; }
 
 ./vm.sh down; ./vm.sh up "$IMG" || { echo "ВМ не поднялась"; exit 1; }
 [[ -n "${KEEP:-}" ]] || trap './vm.sh down' EXIT
+# shellcheck disable=SC2094  # reads the local file, writes a remote one
 vm "cat > /root/$(basename "$DEB")" < "$DEB"
 vm "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq /root/$(basename "$DEB") >/dev/null 2>&1"
 WAN=$(vm "ip route show default | awk '{print \$5; exit}'")

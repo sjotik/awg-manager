@@ -1,0 +1,6 @@
+# Tests use `check && ok || bad` on purpose: ok and bad always succeed
+disable=SC2015
+# Sourced helpers (common.sh, env.sh) are resolved at run time
+disable=SC1091
+# `ls ... | sort -V` picks the newest of our own package files (fixed names)
+disable=SC2012

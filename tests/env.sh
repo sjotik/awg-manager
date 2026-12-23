@@ -27,7 +27,7 @@ case "${1:-}" in
           -v "$PWD/../build/out:/bins:ro" vpnm-client sleep infinity >/dev/null
       docker exec $P-client$c bash -c 'install -m755 /bins/awg-'"$ARCH"'/amneziawg-go /bins/awg-'"$ARCH"'/awg /bins/awg-'"$ARCH"'/awg-quick /usr/local/bin/ && mkdir -p /etc/amnezia/amneziawg /etc/wireguard'
     done
-    for _ in $(seq 1 60); do docker exec $P-server systemctl is-system-running 2>/dev/null | grep -qE "running|degraded" && break; sleep 1; done
+    for _ in $(seq 1 60); do grep -qE "running|degraded" <<< "$(docker exec "$P-server" systemctl is-system-running 2>/dev/null)" && break; sleep 1; done
     ;;
   outbounds)
     # cascade exit servers on inet next to the "internet": obN of kind OB_KINDS, address 172.23.0.(40+N);

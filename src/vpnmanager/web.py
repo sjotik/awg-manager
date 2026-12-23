@@ -53,7 +53,8 @@ SESSION_IDLE = {"local": 12 * 3600, "public": 3600}
 SESSION_MAX = {"local": 7 * 86400, "public": 86400}
 MAX_SESSIONS = 20
 FAIL_WINDOW = 600
-FAIL_IP, FAIL_NET, FAIL_GLOBAL = 5, 20, 60          # failures per window: per address, per /24 or /64, overall
+FAIL_IP, FAIL_NET, FAIL_GLOBAL = 5, 20, 60          # failures per window: per address, per network, overall
+FAIL_NET_V4, FAIL_NET_V6 = 24, 64                   # network prefix for FAIL_NET
 DEVICE_TTL = 180 * 86400
 SNAPSHOT_TTL, STATS_TTL, SERVICES_TTL = 2, 10, 5      # cache seconds (stats are live for the current month)
 TRIAL_POLL, TRIAL_GRACE, TRIAL_RETRY = 30, 5, 60     # fallback trial rollback: poll, grace after expiry, retry
@@ -112,9 +113,8 @@ def read_auth(ctx):
         return None
 
 
-def write_auth(ctx, auth: dict):
-    atomic_write(auth_path(ctx), json.dumps(auth) + "\n")
-    os.chmod(auth_path(ctx), 0o600)
+def write_auth(ctx, auth: dict, owner=None):
+    atomic_write(auth_path(ctx), json.dumps(auth) + "\n", 0o600, owner)
 
 
 def verify(auth, user: str, password: str) -> bool:
@@ -144,7 +144,8 @@ def _net(ip) -> str:
         a = ipaddress.ip_address(ip)
     except ValueError:
         return ip
-    return str(ipaddress.ip_network(f"{ip}/{24 if a.version == 4 else 64}", strict=False))
+    prefix = FAIL_NET_V6 if isinstance(a, ipaddress.IPv6Address) else FAIL_NET_V4
+    return str(ipaddress.ip_network(f"{ip}/{prefix}", strict=False))
 
 
 # ---------- panel state ----------
@@ -393,8 +394,9 @@ def handler(panel):
         timeout = READ_TIMEOUT
         server_version = sys_version = ""
 
-        def log_message(self, fmt, *a):         # address, request, code; no bodies or cookies; escaped
-            sys.stderr.write(f"http ip={self.client_address[0]} {_esc(fmt % a).replace(chr(92) + 'x20', ' ')}\n")
+        def log_message(self, fmt, *a):         # address, request, code; no bodies, cookies or secret path
+            line = (fmt % a).replace(panel.prefix, "/<path>/") if panel.prefix != "/" else fmt % a
+            sys.stderr.write(f"http ip={self.client_address[0]} {_esc(line).replace(chr(92) + 'x20', ' ')}\n")
 
         def send_response(self, code, message=None):     # no Server header
             self.log_request(code)
@@ -538,7 +540,7 @@ def handler(panel):
                     self.not_found()
             except ValueError:
                 self.fail(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "too_large")
-            except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            except (TimeoutError, BrokenPipeError, ConnectionResetError):
                 pass
 
         def static(self, rel):
@@ -568,7 +570,7 @@ def handler(panel):
         def act(self, s, op, args=None, target="", invalidate=True, svc=True):
             code, data, _ = panel.call(op, args, self.lang(), svc=self.svc() if svc else None)
             audit("action", op=op, svc=self.svc() if svc else "-", target=target or "-", ip=self.client_address[0],
-                  sid=s["tag"], result="ok" if code == 200 else data.get("error", code))
+                  sid=s["tag"], result="ok" if code == HTTPStatus.OK else data.get("error", code))
             self.reply(code, data, invalidate)
             return code, data
 
@@ -602,6 +604,9 @@ def handler(panel):
                 self.first_setup(ip)
                 return
             if p == "login" and method == "POST":
+                if not self.same_origin():
+                    self.fail(HTTPStatus.FORBIDDEN, "csrf")
+                    return
                 d = self.jbody(PRE_AUTH_BODY)
                 device_ok = panel.known_device(self.cookie("dev"))
                 rec = panel.reserve_attempt(ip, device_ok)
@@ -672,9 +677,9 @@ def handler(panel):
             elif m and method == "POST" and m.group(2) == "install":
                 self.jbody()
                 self.act(s, "service.install", {"service": m.group(1)}, m.group(1), svc=False)
-            elif m and method == "POST" and m.group(2) == "remove":
-                self.jbody()
-                self.act(s, "service.remove", {"service": m.group(1)}, m.group(1), svc=False)
+            elif m and method == "POST" and m.group(2) == "remove":    # purge: keys and clients go too
+                if self.password_ok(s, self.jbody().get("password", ""), "service.remove"):
+                    self.act(s, "service.remove", {"service": m.group(1)}, m.group(1), svc=False)
             elif m and method == "POST" and m.group(2) == "setup":
                 d = self.jbody()
                 self.act(s, "service.setup", {"service": m.group(1), **{k: d.get(k) for k in
@@ -721,6 +726,13 @@ def handler(panel):
 
         def first_setup(self, ip):
             """First visit: whoever opened the secret path sets login and password, only while none exist."""
+            if not self.same_origin():
+                self.fail(HTTPStatus.FORBIDDEN, "csrf")
+                return
+            if panel.current_auth():                # claimed already: answer before any hashing
+                audit("setup", result="exists", ip=ip)
+                self.fail(HTTPStatus.CONFLICT, "already_set")
+                return
             d = self.jbody(PRE_AUTH_BODY)
             user, pw = str(d.get("user", "")).strip(), str(d.get("password", ""))
             if not USER.fullmatch(user):
@@ -729,8 +741,13 @@ def handler(panel):
             if not limits.PASSWORD_MIN <= len(pw) <= limits.PASSWORD_MAX:
                 self.fail(HTTPStatus.BAD_REQUEST, "weak_password")
                 return
-            with panel.hashing:
+            if not panel.hashing.acquire(timeout=HASH_WAIT):     # one hash at a time, no queue
+                self.fail(HTTPStatus.TOO_MANY_REQUESTS, "too_many_attempts")
+                return
+            try:
                 auth = make_auth(user, pw)
+            finally:
+                panel.hashing.release()
             with panel.setup_lock:              # of two concurrent requests only the first one wins
                 if panel.current_auth():
                     audit("setup", result="exists", ip=ip)
@@ -744,19 +761,30 @@ def handler(panel):
                            [self.cookie_header(panel.cookie, sid),
                             self.cookie_header("dev", panel.device_cookie(), DEVICE_TTL)])
 
+        def password_ok(self, s, password, op) -> bool:
+            """Re-check the current password before a sensitive change; answers 403/429 itself."""
+            ip = self.client_address[0]
+            rec = panel.reserve_attempt(ip, True)
+            if rec is None:
+                audit(op, result="throttled", ip=ip, sid=s["tag"])
+                self.fail(HTTPStatus.TOO_MANY_REQUESTS, "too_many_attempts")
+                return False
+            auth = panel.current_auth()
+            with panel.hashing:
+                ok = bool(auth) and verify(auth, auth["user"], str(password)[:PASSWORD_FIELD])
+            panel.finish_attempt(rec, ok)
+            if not ok:
+                audit(op, result="bad_password", ip=ip, sid=s["tag"])
+                self.fail(HTTPStatus.FORBIDDEN, "bad_password")
+            return ok
+
         def credentials(self, s):
             """Change login and password: needs the current password; other sessions end."""
             d = self.jbody()
-            old, user, new = str(d.get("old", ""))[:PASSWORD_FIELD], str(d.get("user", "")), str(d.get("new", ""))
-            auth = panel.current_auth()
-            rec = panel.reserve_attempt(self.client_address[0], True)
-            with panel.hashing:
-                ok = bool(auth) and verify(auth, auth["user"], old)
-            panel.finish_attempt(rec, ok)
-            if not ok:
-                audit("credentials", result="bad_password", ip=self.client_address[0], sid=s["tag"])
-                self.fail(HTTPStatus.FORBIDDEN, "bad_password")
+            user, new = str(d.get("user", "")), str(d.get("new", ""))
+            if not self.password_ok(s, d.get("old", ""), "credentials"):
                 return
+            auth = panel.current_auth()
             if not USER.fullmatch(user):
                 self.fail(HTTPStatus.BAD_REQUEST, "bad_user")
                 return
@@ -858,7 +886,7 @@ def handler(panel):
         def client_file(self, s, name, kind):
             code, data, _ = self.call("client.show", {"name": name})
             audit("export", what=kind, target=name, ip=self.client_address[0], sid=s["tag"],
-                  result="ok" if code == 200 and data.get("config") else "fail")
+                  result="ok" if code == HTTPStatus.OK and data.get("config") else "fail")
             if code != HTTPStatus.OK or not data.get("config"):
                 self.send_json(code if code != HTTPStatus.OK else HTTPStatus.NOT_FOUND,
                                data if code != HTTPStatus.OK else {"error": "no_config", "message": ""})
@@ -881,7 +909,7 @@ def handler(panel):
             audit("export", what="backup", ip=self.client_address[0], sid=s["tag"],
                   result="ok" if body is not None else data.get("error", code))
             if body is None:
-                self.send_json(code if code != 200 else 500, data)
+                self.send_json(code if code != HTTPStatus.OK else HTTPStatus.INTERNAL_SERVER_ERROR, data)
                 return
             name = f"{PROTOS[self.svc()].package}-backup-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz"
             self.send_bytes(HTTPStatus.OK, body, "application/gzip",
@@ -896,12 +924,12 @@ def handler(panel):
                     return
                 code, data, _ = helper.call_stream(panel.package, "job.start", {"op": "restore"}, self.lang(), n,
                                                    self.rfile.read, svc=self.svc())
-                if code == 202:
+                if code == HTTPStatus.ACCEPTED:
                     panel.drop_sessions(keep=self.cookie(panel.cookie))
             else:
                 code, data, _ = self.call("job.start", {"op": op, "target": self.query("target")})
             audit("action", op="job." + _esc(op), target=self.query("target") or "-", ip=ip, sid=s["tag"],
-                  result="ok" if code == 202 else data.get("error", code))
+                  result="ok" if code == HTTPStatus.ACCEPTED else data.get("error", code))
             self.reply(code, data, invalidate=True)
 
     return H

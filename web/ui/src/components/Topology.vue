@@ -81,7 +81,6 @@ const model = computed(() => {
   const H = inner + top + 34
   const nodes = []
   const edges = []
-  const id = (s) => s
 
   const server = { id: 'server', type: 'server', x: COL.server, y: top + inner / 2, cls: serviceUp ? '' : 'down',
     label: st.wan_iface ? (session.package.startsWith('awg') ? 'awg0' : 'wg0') : t('t.server'),

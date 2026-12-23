@@ -39,7 +39,7 @@ function aurora(t, d, c) {
   }
   ctx.globalCompositeOperation = 'source-over'
 }
-function stars(d, c, move) {
+function drawStars(d, c, move) {
   const R = 130
   if (move) for (const p of pts) { p.x += p.vx; p.y += p.vy; if (p.x < 0 || p.x > W) p.vx *= -1; if (p.y < 0 || p.y > H) p.vy *= -1 }
   const all = mouse.x ? [...pts, mouse] : pts
@@ -56,7 +56,7 @@ function draw(t, force) {
   const d = dark(), c = d ? PAL.dark : PAL.light
   ctx.clearRect(0, 0, W, H)
   aurora(t, d, c)
-  if (props.stars) stars(d, c, !force)
+  if (props.stars) drawStars(d, c, !force)
 }
 function loop(now) { draw(now - t0); raf = requestAnimationFrame(loop) }
 const move = (e) => { mouse.x = e.clientX; mouse.y = e.clientY }

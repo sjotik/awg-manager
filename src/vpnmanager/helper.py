@@ -15,6 +15,7 @@ Long ops (restart, stop, engine, restore) run as jobs through systemd-run so a V
 one job at a time (atomically created lock file).
 """
 
+import contextlib
 import json
 import os
 import re
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from http import HTTPStatus
 
 from . import limits
 from .util import atomic_write
@@ -53,6 +55,7 @@ UPLOAD_TIMEOUT = 600                # panel side: seconds for a streamed upload
 JOB_KEEP = 3600                     # finished jobs are kept this many seconds
 JOB_GRACE = 5                       # a job without a live unit after this many seconds is lost
 OUTPUT_TAIL = 2000                  # chars of non-JSON command output returned
+UNAVAILABLE = {"error": "helper", "message": "privileged helper is not available"}
 JOB_TAIL = 500                      # chars of non-JSON job output returned
 
 
@@ -302,7 +305,7 @@ def _parse(text):
 def run_cli(package, lang, argv, timeout=CLI_TIMEOUT):
     try:
         r = subprocess.run([_prog(package), "--json", "--lang", lang, *argv], capture_output=True, text=True,
-                           timeout=timeout, stdin=subprocess.DEVNULL)
+                           timeout=timeout, stdin=subprocess.DEVNULL, check=False)
     except subprocess.TimeoutExpired:
         return 504, {"error": "timeout", "message": "command timed out"}
     data = _parse(r.stdout) or _parse(r.stderr)
@@ -311,8 +314,8 @@ def run_cli(package, lang, argv, timeout=CLI_TIMEOUT):
         data = {"ok": True, "message": text} if r.returncode == 0 else {"error": "failed", "message": text}
     if "error" in data or r.returncode != 0:
         data.setdefault("error", "failed")
-        return 400, data
-    return 200, data
+        return HTTPStatus.BAD_REQUEST, data
+    return HTTPStatus.OK, data
 
 
 # ---------- jobs ----------
@@ -363,10 +366,8 @@ class Jobs:
         j = self.get(jid) if JOB_ID.fullmatch(jid) else None
         if j and j["state"] == "running":
             return j
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(self.lock)
-        except OSError:
-            pass
         return None
 
     def prune(self):
@@ -391,7 +392,7 @@ class Jobs:
         try:
             fd = os.open(self.lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
-            return 409, {"error": "job_running", "message": "another operation is in progress"}
+            return HTTPStatus.CONFLICT, {"error": "job_running", "message": "another operation is in progress"}
         with os.fdopen(fd, "w") as f:
             f.write(jid)
         d = self.path(jid)
@@ -412,7 +413,7 @@ class Jobs:
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:                                   # no systemd: a separate session
             subprocess.Popen(base, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return 202, {"id": jid, "op": op}
+        return HTTPStatus.ACCEPTED, {"id": jid, "op": op}
 
 
 def _unit_alive(unit) -> bool:
@@ -516,13 +517,13 @@ def handle(ctx, sock):
         if op == "job.get":
             jid = args.get("id")
             j = jobs.get(jid) if isinstance(jid, str) and JOB_ID.fullmatch(jid) else None
-            _send(sock, 200 if j else 404, j or {"error": "not_found"})
+            _send(sock, HTTPStatus.OK if j else HTTPStatus.NOT_FOUND, j or {"error": "not_found"})
             return
         proto = _service(req)                   # the rest are service ops
         svc = proto.package
         if op == "overview":
             code, data = run_cli(svc, "en", ["_snapshot"])
-            if code == 200:
+            if code == HTTPStatus.OK:
                 j = jobs.current()
                 data["busy"] = {"op": j["op"], "since": j["started"], "id": j["id"]} if j else None
                 data["now"] = int(time.time())      # server time: handshake age independent of the browser clock
@@ -546,11 +547,11 @@ def handle(ctx, sock):
             with tempfile.TemporaryDirectory() as tmp:
                 f = os.path.join(tmp, "backup.tar.gz")
                 code, data = run_cli(svc, lang, ["backup", f])
-                if code != 200 or not os.path.isfile(f):
-                    _send(sock, code if code != 200 else 500, _clean(op, data))
+                if code != HTTPStatus.OK or not os.path.isfile(f):
+                    _send(sock, code if code != HTTPStatus.OK else HTTPStatus.INTERNAL_SERVER_ERROR, _clean(op, data))
                     return
                 with open(f, "rb") as fh:
-                    _send(sock, 200, {"ok": True}, fh.read())
+                    _send(sock, HTTPStatus.OK, {"ok": True}, fh.read())
         elif op == "job.start":
             jop = _enum(args.get("op"), JOB_OPS)
             upload = None
@@ -569,15 +570,17 @@ def handle(ctx, sock):
             else:
                 argv = [jop]
             code, data = jobs.start(jop, argv, lang, upload, prog=_prog(svc))
-            if upload and code != 202 and os.path.exists(upload):
+            if upload and code != HTTPStatus.ACCEPTED and os.path.exists(upload):
                 os.unlink(upload)
             _send(sock, code, data)
         else:
             raise Bad("not_found")
     except Bad as e:
-        _send(sock, 404 if e.key in ("not_found", "no_service") else 409 if e.key == "job_running" else 400,
+        status = (HTTPStatus.NOT_FOUND if e.key in ("not_found", "no_service")
+                  else HTTPStatus.CONFLICT if e.key == "job_running" else HTTPStatus.BAD_REQUEST)
+        _send(sock, status,
               {"error": e.key, "message": e.message})
-    except (OSError, socket.timeout):
+    except (TimeoutError, OSError):
         pass
 
 
@@ -591,10 +594,8 @@ def serve(ctx):
     try:
         handle(ctx, sock)
     finally:
-        try:
+        with contextlib.suppress(OSError):
             sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
 
 
 # ---------- client (panel side) ----------
@@ -612,7 +613,7 @@ def call(package, op, args=None, lang="en", body=None, timeout=CLI_TIMEOUT + 15,
             s.sendall(body)
         return _read_reply(s)
     except (OSError, ValueError, KeyError, Bad):
-        return 503, {"error": "helper", "message": "privileged helper is not available"}, None
+        return HTTPStatus.SERVICE_UNAVAILABLE, dict(UNAVAILABLE), None
     finally:
         s.close()
 
@@ -633,7 +634,7 @@ def call_stream(package, op, args, lang, size, reader, timeout=UPLOAD_TIMEOUT, s
             left -= len(chunk)
         return _read_reply(s)
     except (OSError, ValueError, KeyError, Bad):
-        return 503, {"error": "helper", "message": "privileged helper is not available"}, None
+        return HTTPStatus.SERVICE_UNAVAILABLE, dict(UNAVAILABLE), None
     finally:
         s.close()
 

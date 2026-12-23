@@ -54,7 +54,7 @@ const selected = computed(() => outbounds.value.find((o) => o.selected)?.name)
       <a class="card link kpi" :href="href('/traffic', { month })">
         <div class="row between"><span class="label">{{ t('traffic') }} · {{ t('thisMonth') }}</span><Icon name="chevron" class="go" /></div>
         <div class="value">{{ total ? bytes(total.total_bytes) : '—' }}</div>
-        <div class="sub" v-if="total">↓ {{ bytes(total.downloaded_bytes) }} · ↑ {{ bytes(total.uploaded_bytes) }}</div>
+        <div v-if="total" class="sub">↓ {{ bytes(total.downloaded_bytes) }} · ↑ {{ bytes(total.uploaded_bytes) }}</div>
       </a>
     </div>
 
@@ -62,7 +62,7 @@ const selected = computed(() => outbounds.value.find((o) => o.selected)?.name)
       <div class="row between topo-head">
         <h2>{{ t('topology') }}</h2>
         <div class="row">
-          <div class="legend hide-sm" v-if="session.cascade">
+          <div v-if="session.cascade" class="legend hide-sm">
             <span><i></i>{{ t('t.legendCascade') }}</span><span><i class="pin"></i>{{ t('t.legendPin') }}</span>
             <span><i class="direct"></i>{{ t('t.legendDirect') }}</span><span><i class="dead"></i>{{ t('t.legendDead') }}</span>
           </div>

@@ -10,9 +10,14 @@ import Icon from './Icon.vue'
 
 const typed = ref('')
 const choice = ref(null)
-watch(() => dialog.open, (o) => { if (o) { typed.value = ''; choice.value = dialog.choices ? dialog.choices[0][0] : null } })
-const okDisabled = () => !!dialog.word && typed.value.trim() !== dialog.word   // strictly boolean: Vue treats '' as disabled
-function ok() { answer(dialog.choices ? choice.value : true) }
+const secret = ref('')
+watch(() => dialog.open, (o) => { if (o) { typed.value = ''; secret.value = ''; choice.value = dialog.choices ? dialog.choices[0][0] : null } })
+// strictly boolean: Vue treats '' as disabled
+const okDisabled = () => (!!dialog.word && typed.value.trim() !== dialog.word) || (dialog.password && !secret.value)
+function ok() {
+  const v = dialog.choices ? choice.value : true
+  answer(dialog.password ? { value: v, password: secret.value } : v)
+}
 </script>
 
 <template>
@@ -27,6 +32,10 @@ function ok() { answer(dialog.choices ? choice.value : true) }
     <div v-if="dialog.word" class="field">
       <label>{{ t('typeToConfirm', dialog.word) }}</label>
       <input v-model="typed" class="input mono" autocomplete="off" @keydown.enter="!okDisabled() && ok()" />
+    </div>
+    <div v-if="dialog.password" class="field">
+      <label>{{ t('confirmPassword') }}</label>
+      <input v-model="secret" type="password" class="input" autocomplete="current-password" @keydown.enter="!okDisabled() && ok()" />
     </div>
     <template #foot>
       <template v-if="dialog.buttons">

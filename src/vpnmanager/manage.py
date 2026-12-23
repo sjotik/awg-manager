@@ -9,8 +9,23 @@ import tempfile
 import time
 from datetime import date, datetime, timezone
 
-from . import (__version__, balancer, cascade, conf, engine, firewall, i18n, kmod, limits, netutil,
-               obstate, outbound, system, traffic, ui)
+from . import (
+    __version__,
+    balancer,
+    cascade,
+    conf,
+    engine,
+    firewall,
+    i18n,
+    kmod,
+    limits,
+    netutil,
+    obstate,
+    outbound,
+    system,
+    traffic,
+    ui,
+)
 from .clients import client_conf_text, public_view, valid_name
 from .i18n import t
 from .setup import backup as setup_backup
@@ -303,7 +318,7 @@ def status(ctx, engine_only=False):
             st["cascade"] = cascade.state(ctx)
     if ui.json_mode():
         ui.emit_json({"status": st})
-        return
+        return None
     yes, no = t("st_yes"), t("st_no")
     rows = [[t("st_package"), f"{p.package} {__version__}"],
             [t("st_service"), st["service"] + (" (" + ctx.iface + (" up" if st["interface_up"] else " down") + ")")]]
@@ -326,6 +341,7 @@ def status(ctx, engine_only=False):
         print(f"{k.ljust(w)}  {v}")
     if configured and st["firewall"]["blockers"]:
         firewall.warn_blockers(st["firewall"]["blockers"])
+    return None
 
 
 # ---------- backup and restore ----------

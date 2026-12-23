@@ -23,6 +23,7 @@ from .store import CLIENT_FIELDS, read_csv, write_csv
 from .util import Fail, read_kv
 
 MAX_TOTAL, MAX_MEMBERS = 512 << 20, 20000       # unpacked bytes and entries
+SAFE_MODE = 0o755                                 # no setuid/setgid/sticky or group/other write
 HOOK_TAIL = 200                                 # chars of each foreign hook shown
 KEY = r"[A-Za-z0-9+/]{42,43}=?"
 IFACE = r"[A-Za-z0-9_=+.-]{1,15}"
@@ -35,9 +36,9 @@ ETC_FILES = {"server", "config", "format_version", "import", "cascade", "cascade
 SERVER_RULES = {
     "private_key": KEY, "public_key": KEY, "port": r"[0-9]{1,5}", "iface": IFACE, "wan_iface": IFACE,
     "engine": r"kernel|userspace|build", "server_ip": r"[0-9.]{7,15}", "subnet": r"[0-9./]{9,18}",
-    **{k: rf"{NUM}(-{NUM})?" for k in ("h1", "h2", "h3", "h4")},
-    **{k: NUM for k in ("jc", "jmin", "jmax", "s1", "s2", "s3", "s4")},
-    **{k: r"[<>A-Za-z0-9 ]{1,4096}" for k in ("i1", "i2", "i3", "i4", "i5")},
+    **dict.fromkeys(("h1", "h2", "h3", "h4"), rf"{NUM}(-{NUM})?"),
+    **dict.fromkeys(("jc", "jmin", "jmax", "s1", "s2", "s3", "s4"), NUM),
+    **dict.fromkeys(("i1", "i2", "i3", "i4", "i5"), r"[<>A-Za-z0-9 ]{1,4096}"),
 }
 
 
@@ -205,5 +206,9 @@ def extract(path, dest):
         check_members(tf, path)
         if hasattr(tarfile, "data_filter"):
             tf.extractall(dest, filter="data")
-        else:
-            tf.extractall(dest)
+        else:                                   # Python without extraction filters: same effect by hand
+            for m in tf.getmembers():
+                m.mode &= SAFE_MODE
+                m.uid = m.gid = 0
+                m.uname = m.gname = "root"
+            tf.extractall(dest)                 # nosec B202 - members checked by check_members, modes reset

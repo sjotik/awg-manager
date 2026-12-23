@@ -5,7 +5,7 @@
 #   tests/collect_tests.sh [awg|wg]     default awg
 #
 set -uo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 PROTO=${1:-awg}
 # shellcheck source=common.sh
 source common.sh
@@ -30,15 +30,15 @@ fetch() { cli "$1" "curl -s -m120 -o /dev/null -w '%{size_download}' http://10.8
 near() { python3 -c "import sys; d=$1; n=$2; sys.exit(0 if n <= d <= n * 1.15 else 1)"; }
 
 section "стенд"
-docker network create --subnet 172.$SUB.0.0/24 "$NET" >/dev/null
-docker run -d --name "$SRV" --network "$NET" --ip $SRV_IP --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+docker network create --subnet "172.$SUB.0.0/24" "$NET" >/dev/null
+docker run -d --name "$SRV" --network "$NET" --ip "$SRV_IP" --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
     --tmpfs /run --tmpfs /run/lock -v "$PWD/..:/repo:ro" "$IMAGE" >/dev/null
 for i in 1 2; do
-    docker run -d --name "$SRV-c$i" --network "$NET" --ip 172.$SUB.0.2$i --privileged -v "$PWD/../build/out:/bins:ro" \
+    docker run -d --name "$SRV-c$i" --network "$NET" --ip "172.$SUB.0.2$i" --privileged -v "$PWD/../build/out:/bins:ro" \
         vpnm-client sleep infinity >/dev/null
     [[ $PROTO == awg ]] && cli $i "install -m755 /bins/awg-$ARCH/amneziawg-go /bins/awg-$ARCH/awg /bins/awg-$ARCH/awg-quick /usr/local/bin/ && mkdir -p /etc/amnezia/amneziawg"
 done
-for _ in $(seq 1 60); do srv "systemctl is-system-running 2>/dev/null" | grep -qE "running|degraded" && break; sleep 1; done
+for _ in $(seq 1 60); do grep -qE "running|degraded" <<< "$(srv "systemctl is-system-running 2>/dev/null")" && break; sleep 1; done
 srv "apt-get update -qq >/dev/null 2>&1; apt-get install -y -q $DEB_IN >/tmp/i.log 2>&1" || { srv "tail -5 /tmp/i.log"; exit 1; }
 srv "$PKG setup -y --subnet 10.88.0.0/24 --port 51830 --endpoint $SRV_IP --iface eth0 --qr no >/dev/null 2>&1"
 # the server itself is the "internet": exact-size files on the tunnel address

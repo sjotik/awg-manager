@@ -1,7 +1,8 @@
-# Минимальный Python на поддерживаемых системах — 3.10 (Ubuntu 22.04)
+# Oldest supported Python: 3.10 (Ubuntu 22.04)
 target-version = "py310"
-line-length = 130
+line-length = 120
 
 [lint]
-select = ["E", "F", "W", "B"]
-ignore = ["E501"]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "PIE", "RET", "RUF", "PLW", "BLE"]
+# RUF001-003: Cyrillic text in i18n strings and comments is intended
+ignore = ["RUF001", "RUF002", "RUF003"]

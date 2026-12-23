@@ -18,11 +18,12 @@ export function dismiss(id) {
 
 // ---------- confirmations ----------
 // ask(text, {danger, word, warn, choices, buttons}): word must be typed; choices offers options
-export const dialog = reactive({ open: false, text: '', danger: false, word: '', warn: '', choices: null, buttons: null, resolve: null })
+// opts.password: also ask the panel password; the answer is then { value, password }
+export const dialog = reactive({ open: false, text: '', danger: false, word: '', warn: '', choices: null, buttons: null, password: false, resolve: null })
 export function ask(text, opts = {}) {
   return new Promise((resolve) => Object.assign(dialog, {
     open: true, text, danger: !!opts.danger, word: opts.word || '', warn: opts.warn || '',
-    choices: opts.choices || null, buttons: opts.buttons || null, resolve,
+    choices: opts.choices || null, buttons: opts.buttons || null, password: !!opts.password, resolve,
   }))
 }
 export function answer(v) {
@@ -64,7 +65,8 @@ export async function attempt(fn, ok) {
     return r ?? true
   } catch (e) {
     if (e.status === 401) return null
-    notify(e.key === 'locked' ? t('busyLocked') : e.message, true)
+    const known = { locked: 'busyLocked', bad_password: 'badPassword', too_many_attempts: 'tooMany' }[e.key]
+    notify(known ? t(known) : e.message, true)
     return null
   }
 }

@@ -17,7 +17,7 @@ SRV_IP=172.25.0.10
 MOCK_IP=172.25.0.30
 CLI_IP=172.25.0.20
 PANEL=awg-manager-panel
-PROTO=awg
+export PROTO=awg
 # shellcheck source=common.sh
 source ./common.sh
 
@@ -74,7 +74,7 @@ boot() {      # clean server: image only, fake release source, test key
     docker rm -f "$SRV" >/dev/null 2>&1
     docker run -d --name "$SRV" --hostname pnlt --network "$NET" --ip "$SRV_IP" --privileged --cgroupns=host \
         -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock -v "$PWD/..:/repo:ro" -v "$WORK:/w:ro" "$IMAGE" >/dev/null || exit 1
-    for _ in $(seq 1 60); do srv "systemctl is-system-running" 2>/dev/null | grep -qE "running|degraded" && break; sleep 1; done
+    for _ in $(seq 1 60); do grep -qE "running|degraded" <<< "$(srv "systemctl is-system-running" 2>/dev/null)" && break; sleep 1; done
     srv "apt-get update -qq >/dev/null 2>&1; mkdir -p /etc/awg-manager && cp /w/test.gpg /etc/awg-manager/test.gpg
          printf 'api=http://$MOCK_IP:8000/good\nkeyring=/etc/awg-manager/test.gpg\n' > /etc/awg-manager/release-source"
 }
@@ -86,7 +86,7 @@ login() {
     WPATH=$(srv "grep ^path= /opt/$PANEL/panel/web.conf | cut -d= -f2")
 }
 api() { docker exec -e SVC="${SVC:-}" "$SRV-cli" python3 /t/web_client.py "https://$SRV_IP:12345/$WPATH/" "$WUSER" "$WPASS" "$1" "${2:-}"; }
-installed() { srv "dpkg-query -W -f '\${db:Status-Abbrev}' $1 2>/dev/null" | grep -q '^ii'; }
+installed() { grep -q '^ii' <<< "$(srv "dpkg-query -W -f '\${db:Status-Abbrev}' $1 2>/dev/null")"; }
 wait_installed() {   # package $1 is installed and the install unit has finished
     for _ in $(seq 1 120); do installed "$1" && ! srv "systemctl is-active --quiet $PANEL-update" && return 0; sleep 2; done
     return 1
@@ -126,7 +126,9 @@ srv "mount -t tmpfs -o size=10m tmpfs /var/cache/apt/archives"
 out=$(api services/wg/install '{}'); has "$out" no_space && ! installed wg-manager && ok "мало места: установка не начинается" || bad "no_space" "$out"
 srv "umount /var/cache/apt/archives"
 check "проверка места ничего не поставила" bash -c "! docker exec $SRV dpkg -s wg-manager >/dev/null 2>&1"
-out=$(api services/wg/install '{}'); has "$out" '"started": true' && ok "панель: установка wg-manager запущена" || bad "install wg" "$out"
+# two installs at once: exactly one starts, the other is refused as busy
+out=$(srv "$PANEL install wg --json & $PANEL install wg --json & wait" 2>&1)
+[[ $(grep -c '"started": true' <<< "$out") -eq 1 && $(grep -c update_busy <<< "$out") -eq 1 ]] && ok "панель: установка wg-manager запущена, параллельная — отказ" || bad "install wg" "$out"
 check "wg-manager установлен" wait_installed wg-manager
 out=$(api services); has "$out" '"configured": false' && ok "wg: установлен, не настроен" || bad "services" "$out"
 out=$(api services/wg/install '{}'); has "$out" svc_installed && ok "повторная установка — отказ" || bad "reinstall" "$out"
@@ -154,15 +156,17 @@ out=$(P update --json); has "$out" "\"$PANEL\": \"$PV\"" && has "$out" "\"wg-man
 
 section "A. удаление сервиса из панели (purge)"
 out=$(SVC=awg api backup); has "$out" "^200" && ok "резервная копия awg скачивается (до удаления)" || bad "backup awg" "${out:0:120}"
-out=$(api services/awg/remove '{}'); has "$out" "^202\|^200" && ok "панель: удаление awg запущено" || bad "remove awg" "$out"
+out=$(api services/awg/remove '{}'); has "$out" "^403" && has "$out" bad_password && installed awg-manager && ok "удаление без пароля — отказ" || bad "remove no password" "$out"
+out=$(api services/awg/remove '{"password": "wrong-password"}'); has "$out" "^403" && installed awg-manager && ok "удаление с неверным паролем — отказ" || bad "remove bad password" "$out"
+out=$(api services/awg/remove "{\"password\": \"$WPASS\"}"); has "$out" "^202\|^200" && ok "панель: удаление awg с паролем запущено" || bad "remove awg" "$out"
 gone() { for _ in $(seq 1 90); do ! installed awg-manager && ! srv "systemctl is-active --quiet $PANEL-update" && return 0; sleep 2; done; return 1; }
 check "awg-manager удалён" gone
 check "purge: каталог и данные awg удалены" srv "[ ! -d /opt/awg-manager ] && ! dpkg -s awg-manager >/dev/null 2>&1"
 check "wg и панель работают" srv "systemctl is-active --quiet wg-manager@wg0 && systemctl is-active --quiet $PANEL-web"
 out=$(P update --json); has "$out" '"kind": "remove"' && has "$out" '"result": "ok"' && ok "итог удаления записан" || bad "remove state" "$out"
 out=$(api session); has "$out" '"id": "awg"' && [[ $(grep -o '"configured": true' <<< "$out" | wc -l) -eq 1 ]] && ok "сессия: awg не установлен, wg настроен" || bad "session after remove" "$out"
-out=$(srv "$PANEL remove awg -y 2>&1"); [[ $? -ne 0 ]] && ok "remove неустановленного — отказ" || bad "remove again" "$out"
-out=$(srv "$PANEL update purge $PANEL 2>&1"); [[ $? -ne 0 ]] && ok "update purge самой панели — отказ" || bad "purge panel" "$out"
+out=$(srv "$PANEL remove awg -y 2>&1") && bad "remove again" "$out" || ok "remove неустановленного — отказ"
+out=$(srv "$PANEL update purge $PANEL 2>&1") && bad "purge panel" "$out" || ok "update purge самой панели — отказ"
 
 section "A. удаление панели не трогает VPN"
 srv "apt-get purge -y -q $PANEL >/dev/null 2>&1"

@@ -12,7 +12,7 @@ PKG=$PROTO-manager
 ROOT=/opt/$PKG
 IFACE=${PROTO}0
 ARCH_SUFFIX=all; [[ $PROTO == awg ]] && ARCH_SUFFIX=amd64
-DEB=$(ls ../../dist/${PKG}_*_"$ARCH_SUFFIX".deb 2>/dev/null | sort -V | tail -n 1)
+DEB=$(ls ../../dist/"${PKG}"_*_"$ARCH_SUFFIX".deb 2>/dev/null | sort -V | tail -n 1)
 [[ -n "$DEB" ]] || { echo "нет пакета $PKG в dist/"; exit 1; }
 
 PASS=0; FAIL=0; FAILED=()
@@ -26,6 +26,7 @@ vm()   { ./vm.sh ssh "$1"; }
 
 ./vm.sh down; ./vm.sh up "$IMG" || { echo "ВМ не поднялась"; exit 1; }
 [[ -n "${KEEP:-}" ]] || trap './vm.sh down' EXIT
+# shellcheck disable=SC2094  # reads the local file, writes a remote one
 vm "cat > /root/$(basename "$DEB")" < "$DEB"
 extra="wireguard-tools"     # wg: the engine; awg: cascade exit server in a netns
 vm "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq /root/$(basename "$DEB") firewalld curl $extra >/dev/null 2>&1; systemctl enable --now firewalld >/dev/null 2>&1"
@@ -54,7 +55,7 @@ no_far() {      # the client cannot reach it, yet the command did run in the VM 
     [[ $r == *rc=* && $r != 200* ]]
 }
 wait_far() { for _ in $(seq 1 10); do far && return 0; sleep 3; done; return 1; }
-internet() { vm "ip netns exec cli curl -s -m 15 -o /dev/null -w '%{http_code}' http://deb.debian.org/debian/" | grep -qE '^[23]'; }
+internet() { grep -qE '^[23]' <<< "$(vm "ip netns exec cli curl -s -m 15 -o /dev/null -w '%{http_code}' http://deb.debian.org/debian/")"; }
 
 # ======================================================================
 section "firewalld: setup сам открывает порт и пересылку"
@@ -81,6 +82,7 @@ if [[ $PROTO == awg ]]; then
 # cascade exit: WireGuard in netns exit (10.210.0.2) with the "internet" 198.18.0.1 behind it; the server
 # cannot reach 198.18.0.1 itself (no route, it would go to WAN), the client only through the outbound
 section "Каскад через firewalld"
+# shellcheck disable=SC2016  # expands on the VM
 vm 'set -e; ip netns add exit; ip link add vex0 type veth peer name vex1; ip link set vex1 netns exit
     ip addr add 10.210.0.1/24 dev vex0; ip link set vex0 up
     ip -n exit addr add 10.210.0.2/24 dev vex1; ip -n exit link set vex1 up; ip -n exit link set lo up
@@ -92,7 +94,7 @@ vm 'set -e; ip netns add exit; ip link add vex0 type veth peer name vex1; ip lin
     printf "[Interface]\nPrivateKey = %s\nAddress = 10.211.0.2/32\n\n[Peer]\nPublicKey = %s\nEndpoint = 10.210.0.2:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n" \
         "$(cat /root/xc)" "$(wg pubkey < /root/xs)" > /root/exit.conf
     setsid -f ip netns exec exit python3 -m http.server 80 --bind 198.18.0.1 --directory /tmp >/dev/null 2>&1 < /dev/null'
-far() { vm "ip netns exec cli curl -s -m 8 -o /dev/null -w '%{http_code}' http://198.18.0.1/" | grep -q '^200$'; }
+far() { [[ "$(vm "ip netns exec cli curl -s -m 8 -o /dev/null -w '%{http_code}' http://198.18.0.1/")" == 200 ]]; }
 out=$(vm "$PKG outbound add exit1 --conf /root/exit.conf 2>&1"); rc=$?
 eq "$rc" 0 "outbound add"
 vm "$PKG config set probe_targets 198.18.0.1 >/dev/null"

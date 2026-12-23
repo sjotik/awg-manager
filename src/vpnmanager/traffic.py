@@ -120,7 +120,8 @@ def cleanup(conn, days):
 
 def _dur(sec):
     sec = int(sec)
-    return f"{sec // 3600}h{sec % 3600 // 60:02d}m" if sec >= 3600 else f"{sec // 60}m"
+    hour, minute = UNITS["h"], UNITS["m"]
+    return f"{sec // hour}h{sec % hour // minute:02d}m" if sec >= hour else f"{sec // minute}m"
 
 
 def _utc_bound(year, month) -> str:

@@ -12,7 +12,7 @@ IMAGE="${1:-vpnm-server:debian-trixie}"
 SRV=vpnm-co
 WAN=vpnm-co-wan; INET=vpnm-co-inet
 SRV_IP=172.27.0.10; SRV_OUT=172.26.0.10; NET_IP=172.26.0.20
-PROTO=awg
+export PROTO=awg
 # shellcheck source=common.sh
 source ./common.sh
 AWG_DEB=$DEB_IN
@@ -28,7 +28,7 @@ eq()   { [[ "$1" == "$2" ]] && ok "$3" || bad "$3" "ожидалось: [$2], п
 section(){ printf '\n\033[1m== %s\033[0m\n' "$1"; }
 srv()  { docker exec -i "$SRV" bash -c "$1"; }
 # client reconnects after its server restarts: a new WireGuard handshake takes up to ~20 s
-reconnects() { local i; for i in $(seq 1 40); do docker exec "$1" ping -c1 -W1 "$2" >/dev/null 2>&1 && return 0; done; return 1; }
+reconnects() { for _ in $(seq 1 40); do docker exec "$1" ping -c1 -W1 "$2" >/dev/null 2>&1 && return 0; done; return 1; }
 
 down() { docker rm -f "$SRV" "$SRV-ca" "$SRV-cw" "$SRV-net" >/dev/null 2>&1; docker network rm "$WAN" "$INET" >/dev/null 2>&1; true; }
 down
@@ -50,7 +50,7 @@ for c in ca cw; do
         -v "$PWD/../build/out:/bins:ro" vpnm-client sleep infinity >/dev/null || exit 1
 done
 docker exec "$SRV-ca" bash -c "install -m755 /bins/awg-$ARCH/amneziawg-go /bins/awg-$ARCH/awg /bins/awg-$ARCH/awg-quick /usr/local/bin/ && mkdir -p /etc/amnezia/amneziawg"
-for _ in $(seq 1 60); do srv "systemctl is-system-running" 2>/dev/null | grep -qE "running|degraded" && break; sleep 1; done
+for _ in $(seq 1 60); do grep -qE "running|degraded" <<< "$(srv "systemctl is-system-running" 2>/dev/null)" && break; sleep 1; done
 echo "Пакеты: $(basename "$AWG_DEB"), $(basename "$WG_DEB"); образ: $IMAGE"
 
 section "установка обоих пакетов"
