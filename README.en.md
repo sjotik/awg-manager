@@ -122,7 +122,7 @@ Exit codes: 0 success, 1 error, 2 invalid arguments, 3 server not set up yet.
 | Engine | What it is |
 |---|---|
 | `kernel` | kernel module built on the server via DKMS. The fastest. Default when the server supports it |
-| `userspace` | `amneziawg-go` from the package. Works everywhere, but slower |
+| `userspace` | `amneziawg-go` from the package. Works everywhere, but slower and needs more memory |
 | `build` | a fresh `amneziawg-go` build made on the server |
 
 Switching on a running server: `awg-manager engine kernel`. The VPN restarts.
@@ -133,6 +133,19 @@ About the kernel module:
 - After a kernel upgrade DKMS rebuilds the module automatically. Until the module for the new kernel is ready, the VPN runs on `amneziawg-go` and `status` warns about it.
 - The module is not installed (the VPN stays on `userspace`) in LXC/OpenVZ containers, with Secure Boot, when module loading is disabled, without headers for the running kernel, or when disk space is low. `setup` explains why.
 - The module is registered in DKMS under its own name `awg-manager-amneziawg` and does not conflict with the official `amneziawg-dkms` package. If a module from another package is already installed, that one is used.
+
+About `userspace`:
+- The kernel module uses almost no memory. On `userspace` every interface is a separate `amneziawg-go` process: the VPN itself and each cascade outbound. Under load a process takes up to 200 MB and does not give the memory back.
+- On servers with little memory, set a limit for these processes via systemd. For example, with 48 MB a process stays within 20–25 MB, at about 230 Mbit/s on one CPU core.
+
+```bash
+mkdir -p /etc/systemd/system/awg-manager@.service.d /etc/systemd/system/awg-manager-outbound@.service.d
+printf '[Service]\nEnvironment=GOMEMLIMIT=48MiB\n' | tee /etc/systemd/system/awg-manager@.service.d/memlimit.conf \
+  > /etc/systemd/system/awg-manager-outbound@.service.d/memlimit.conf
+systemctl daemon-reload && systemctl restart 'awg-manager@*' 'awg-manager-outbound@*'
+```
+
+The lower the limit, the lower the speed. The setting lives in `/etc` and survives package upgrades. To remove the limit, delete both `memlimit.conf` files and run the last command again.
 
 ## Cascade
 
@@ -162,7 +175,7 @@ An open connection stays on its exit until it ends, even if the choice changes.
 
 **Exit checks.** The `awg-manager-balancer` service checks every outbound from inside its tunnel every 5 seconds: a ping to external addresses (1.1.1.1 and 8.8.8.8 by default, changed with `config set probe_targets`), or a TCP connection to port 443 if ICMP is blocked. Pinging the exit server itself is not enough: it answers even when the server has lost its internet connection.
 
-- After three failed checks in a row an exit counts as dead: new connections go through the live ones, UDP flows move to the live ones, TCP connections through the dead exit are cut.
+- After three failed checks in a row an exit counts as dead: new connections go through the live ones, UDP flows move to the live ones, TCP connections through the dead exit are cut. An exit is taken back into use after 30 seconds of steady replies, so a flapping exit does not take new connections.
 - An exit dead for more than a minute is restarted (at most once every 5 minutes). This helps when the exit's domain now points to a new address or its tunnel has gone down.
 - After three successful checks in a row the exit is back in use.
 

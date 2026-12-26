@@ -174,7 +174,6 @@ check "probe_targets: адрес самого сервера отклонён с
 eq "$(M balancer --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["probe_targets"])')" "['$NET_IP']" "probe_targets не изменился"
 eq "$(M config set probe_targets "$NET_IP, Example.com" >/dev/null 2>&1; echo $?)" 0 "probe_targets: имя хоста принимается, пробел после запятой не мешает"
 eq "$(M balancer --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["probe_targets"])')" "['$NET_IP', 'example.com']" "имя хоста сохранено в нижнем регистре"
-check "outbound'ы живы: неразрешимое на стенде имя не мешает IPv4-адресу" wait_for 20 alive_is 1 True
 eq "$(M config set probe_targets "bad_host" >/dev/null 2>&1; echo $?)" 2 "probe_targets: неверное имя отклонено"
 M config set probe_targets $NET_IP >/dev/null 2>&1
 eq "$(exit_of 1)" direct "outbound'ы добавлены, каскад выключен: выход по-прежнему напрямую"
@@ -186,6 +185,10 @@ eq "$rc" 0 "cascade on"
 check "служба наблюдателя работает" srv "systemctl is-active --quiet $PKG-balancer.service && systemctl is-active --quiet $PKG-cascade.service"
 check "ufw: пересылка awg0 → ob1..ob3" srv "[[ \$(ufw status | grep -cE 'on ob[123] +ALLOW FWD +Anywhere on awg0') == 3 ]]"
 check "первая проверка: все живы" wait_for 15 alive_count 3
+# the watcher runs only with cascade on: a host name among probe targets must not break liveness
+M config set probe_targets "$NET_IP, example.com" >/dev/null 2>&1
+check "outbound'ы живы: имя хоста в пробах не мешает IPv4-адресу" wait_for 20 alive_is 1 True
+M config set probe_targets $NET_IP >/dev/null 2>&1
 M balancer random >/dev/null
 s=$(spread 1 24)
 echo "       random: $s"
@@ -224,7 +227,7 @@ eq "$(casc selected)" exit3 "ob1 почти так же быстр (65 прот�
 ob_down 3
 check "выбранный ob3 умер: сразу самый быстрый из живых — ob1" wait_for 30 selected_is exit1
 ob_up 3
-check "ob3 вернулся" wait_for 40 alive_is 3 True
+check "ob3 вернулся" wait_for 60 alive_is 3 True
 M balancer random >/dev/null
 check "смена режима: отметка «выбран» снята сразу" selected_is None
 for n in 1 2 3; do nodelay "$n"; done
@@ -273,7 +276,7 @@ srv "sed -i \$'/^\\\\[Interface\\\\]/a mtu=1300 # \\xe9' $ROOT/etc/outbounds/ob2
 check "MTU из конфига outbound'а важнее умолчания" wait_for 15 bash -c "[[ \$(docker exec vpnt-server cat /sys/class/net/ob2/mtu) == 1300 ]]"
 srv "LC_ALL=C sed -i '/^mtu=1300/d' $ROOT/etc/outbounds/ob2.conf; systemctl restart $PKG-outbound@ob2"
 check "без строки MTU — снова 1360" wait_for 15 bash -c "[[ \$(docker exec vpnt-server cat /sys/class/net/ob2/mtu) == 1360 ]]"
-check "ob2 снова жив" wait_for 30 alive_is 2 True
+check "ob2 снова жив" wait_for 60 alive_is 2 True
 
 # ======================================================================
 section "Падение и возврат outbound'а: TCP рвётся, UDP переходит"
@@ -340,6 +343,8 @@ srv "systemctl restart nftables.service"
 check "после перезапуска nftables каскад на месте" wait_for 15 srv "nft list table ip awgm-cascade >/dev/null 2>&1"
 srv "systemctl restart ufw.service $PKG@awg0.service"      # nftables.conf flushes the whole ruleset, ufw and the VPN NAT
 check "клиент работает после восстановления" wait_for 20 client_ok 1
+# the server VPN restarted: client 2 re-handshakes only on its own traffic (WireGuard rekey timeout)
+check "второй клиент работает после восстановления" wait_for 30 client_ok 2
 out=$(srv "journalctl -u $PKG-balancer.service -o cat --no-pager")
 check "наблюдатель записал восстановление в журнал" has "$out" "возвращены\|restored"
 
@@ -457,14 +462,14 @@ M rename c1x c1 >/dev/null 2>&1
 M outbound geo exit3 FI >/dev/null 2>&1
 pid3=$(srv "systemctl show -p MainPID --value $PKG-outbound@ob3 2>/dev/null")
 eq "$(M outbound rename exit3 fi-hel --check >/dev/null 2>&1; echo $?)" 0 "outbound rename --check"
-eq "$(M outbound list --json | jget '[o["name"] for o in d["outbounds"]]')" "['exit1', 'exit2', 'exit3']" "--check ничего не переименовал"
+eq "$(M outbound list --json | jget 'sorted(o["name"] for o in d["outbounds"])')" "['exit1', 'exit2', 'exit3']" "--check ничего не переименовал"
 eq "$(M outbound rename exit3 fi-hel >/dev/null 2>&1; echo $?)" 0 "outbound rename exit3 → fi-hel"
 eq "$(route_of c1 "['outbound']")/$(route_of c1 "['fallback']")" fi-hel/cascade "закреплённый клиент остался за переименованным, резерв прежний"
 eq "$(ob_field 3 name)/$(ob_field 3 country)/$(ob_field 3 alive)" fi-hel/FI/True "тот же ob3: страна переехала, живость не сбросилась"
 eq "$(srv "systemctl show -p MainPID --value $PKG-outbound@ob3 2>/dev/null")" "$pid3" "туннель ob3 не перезапускался"
 s=$(spread 1 6)
 eq "$(cnt "$s" ob3)" 6 "после outbound rename — по-прежнему через ob3"
-out=$(M outbound rename fi-hel exit1 --json 2>/dev/null); rc=$?
+out=$(M outbound rename fi-hel exit1 --json 2>&1 >/dev/null); rc=$?
 eq "$rc/$(jget 'd["error"]' <<< "$out")" "1/ob_exists" "outbound rename в занятое имя — отказ"
 eq "$(M outbound rename fi-hel direct >/dev/null 2>&1; echo $?)" 2 "outbound rename в слово маршрута — код 2"
 eq "$(M outbound rename nosuch x1 >/dev/null 2>&1; echo $?)" 1 "outbound rename неизвестного — код 1"
@@ -486,7 +491,7 @@ out=$(M --lang ru outbound remove exit2 -y 2>&1); rc=$?
 check "отказ по-русски, с именем клиента" bash -c "(( $rc == 1 )) && grep -q 'закреплены' <<< \"\$1\" && grep -q c1 <<< \"\$1\"" _ "$out"
 out=$(M --lang en outbound remove exit2 -y 2>&1); rc=$?
 check "отказ по-английски" bash -c "(( $rc == 1 )) && grep -q 'pinned to outbound exit2' <<< \"\$1\"" _ "$out"
-eq "$(M outbound list --json | jget '{o["name"]: o["pinned_clients"] for o in d["outbounds"]}')" "{'exit1': [], 'exit2': ['c1'], 'exit3': []}" "outbound list --json: pinned_clients"
+eq "$(M outbound list --json | jget 'dict(sorted((o["name"], o["pinned_clients"]) for o in d["outbounds"]))')" "{'exit1': [], 'exit2': ['c1'], 'exit3': []}" "outbound list --json: pinned_clients"
 
 section "Имена outbound'ов: ключевые слова маршрута заняты"
 for nm in cascade direct blocked; do
@@ -647,6 +652,7 @@ check "remove: данные каскада сохранены" srv "test -e $ROO
 srv "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $DEB_IN >/dev/null 2>&1"
 check "после установки каскад снова работает" wait_for 30 alive_count 3
 check "клиент через каскад" wait_for 60 client_ok 1
+check "второй клиент через каскад (после перезапуска VPN — новое рукопожатие)" wait_for 60 client_ok 2
 
 # ======================================================================
 section "cascade off: куда клиентов с маршрутом cascade"

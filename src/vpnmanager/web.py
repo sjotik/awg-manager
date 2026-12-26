@@ -476,7 +476,8 @@ def handler(panel):
                 port = rest[1:] if rest.startswith(":") else ""
             else:
                 name, _, port = host.partition(":")
-            if port and port != panel.port:
+            # loopback names: any port, an SSH tunnel may use another local port
+            if port and port != panel.port and name not in limits.LOOPBACK_HOSTS:
                 return False
             return not panel.hosts or name in panel.hosts
 
