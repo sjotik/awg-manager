@@ -26,6 +26,7 @@ TRIAL_SECONDS = 120                         # trial mode/port change: rolled bac
 TRIAL_MIN, TRIAL_MAX = 30, 600
 
 PANEL_DEFER_ENV = "AWGM_PANEL_DEFER"        # set by a service setup that installs the panel itself
+ACTION_SOURCE_ENV = "AWGM_SOURCE"         # who runs a changing CLI command, for the journal: cli or panel
 
 # ---------- service setup defaults ----------
 SERVICE_SUBNETS = ("10.66.66.0/24", "10.77.77.0/24", "10.88.88.0/24", "10.99.99.0/24", "10.55.55.0/24",

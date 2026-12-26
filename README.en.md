@@ -241,6 +241,12 @@ The panel lives in `/opt/awg-manager-panel` (settings, login, certificate, inter
 
 Outside `/opt` there is only the `/usr/bin/awg-manager` link, systemd units (`awg-manager@awg0.service`, the traffic collection timer; for the cascade `awg-manager-cascade`, `awg-manager-balancer` and `awg-manager-outbound@obN`) and firewall rules. While the cascade is on or some clients are pinned to outbounds, there are also the `awgm-cascade` nftables table and `ip rule` routing rules.
 
+Logs go to the system journal (journald); there are no separate log files:
+- changing commands (from the terminal and from the panel): `journalctl -t awg-manager` (or `-t wg-manager`). Only the action and the result are written, for example `action=add result=ok source=cli`, without client names, addresses, keys or setting values;
+- the panel (sign-ins, actions, downloads): `journalctl -u awg-manager-panel-web`;
+- the cascade balancer (exit dead or alive, restarts): `journalctl -u awg-manager-balancer`;
+- the VPN and outbounds: `journalctl -u awg-manager@awg0`, `journalctl -u awg-manager-outbound@ob1`.
+
 ## Upgrade and removal
 
 - **Upgrading the package** does not stop the VPN. The data format is migrated automatically when needed.

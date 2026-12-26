@@ -241,6 +241,12 @@ backup/   резервные копии
 
 Вне `/opt` — только ссылка `/usr/bin/awg-manager`, юниты systemd (`awg-manager@awg0.service`, таймер сбора трафика; у каскада — `awg-manager-cascade`, `awg-manager-balancer` и `awg-manager-outbound@obN`) и правила фаервола. Пока каскад включён или есть клиенты, закреплённые за outbound'ами, к ним добавляются таблица nftables `awgm-cascade` и правила маршрутизации `ip rule`.
 
+Журнал — системный (journald), своих файлов логов нет:
+- изменяющие команды (из терминала и из панели): `journalctl -t awg-manager` (или `-t wg-manager`). Пишется только действие и результат, например `action=add result=ok source=cli`, без имён клиентов, адресов, ключей и значений настроек;
+- панель (входы, действия, выгрузки): `journalctl -u awg-manager-panel-web`;
+- балансер каскада (выход мёртв или жив, перезапуски): `journalctl -u awg-manager-balancer`;
+- VPN и outbound'ы: `journalctl -u awg-manager@awg0`, `journalctl -u awg-manager-outbound@ob1`.
+
 ## Обновление и удаление
 
 - **Обновление пакета** не останавливает VPN. Формат данных при необходимости переводится сам.

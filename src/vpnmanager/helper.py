@@ -305,7 +305,8 @@ def _parse(text):
 def run_cli(package, lang, argv, timeout=CLI_TIMEOUT):
     try:
         r = subprocess.run([_prog(package), "--json", "--lang", lang, *argv], capture_output=True, text=True,
-                           timeout=timeout, stdin=subprocess.DEVNULL, check=False)
+                           timeout=timeout, stdin=subprocess.DEVNULL, check=False,
+                           env={**os.environ, limits.ACTION_SOURCE_ENV: "panel"})
     except subprocess.TimeoutExpired:
         return 504, {"error": "timeout", "message": "command timed out"}
     data = _parse(r.stdout) or _parse(r.stderr)

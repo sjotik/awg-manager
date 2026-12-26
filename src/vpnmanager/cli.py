@@ -5,6 +5,7 @@ import contextlib
 import os
 import subprocess
 import sys
+import syslog
 
 from . import (
     JSON_SCHEMA,
@@ -394,6 +395,48 @@ def menu_show(ctx) -> bool:
             raise Quit()
 
 
+# ---------- journal ----------
+# Changing commands, one line each: the action only. No client or outbound names, addresses, keys, configs or
+# values: "config set KEY" without the value, "engine kernel", "balancer ping" (fixed words).
+PLAIN = {"setup", "add", "remove", "rename", "reissue", "import", "backup", "restore", "uninstall",
+         "start", "stop", "restart", "reload"}
+SUB_CHANGE = {"outbound": ("add", "remove", "geo", "rename"), "update": ("install", "apply"),
+              "web": ("off", "local", "public", "login", "path", "renew", "allow", "confirm", "rollback")}
+
+
+def action_of(a, cmd) -> str | None:
+    """What a command changes, as fixed words; None for reads, --check and internal commands."""
+    if getattr(a, "check", False) or not cmd or cmd.startswith("_"):
+        return None
+    if cmd in PLAIN:
+        return cmd
+    if cmd in SUB_CHANGE:
+        act = getattr(a, "action", None)
+        return f"{cmd} {act}" if act in SUB_CHANGE[cmd] else None
+    if cmd == "cascade" and a.state:
+        return f"cascade {a.state}"
+    if cmd == "balancer" and a.mode:
+        return f"balancer {a.mode}"
+    if cmd == "engine" and a.target in ("kernel", "userspace", "build"):
+        return f"engine {a.target}"
+    if cmd == "route" and (a.fallback or len(a.args) > 1):
+        return "route"
+    if cmd == "config" and a.action == "set":
+        return f"config set {a.key}" if a.key in manage.config_keys_all() else "config set"
+    return None
+
+
+def journal(ctx, action, result):
+    source = "panel" if os.environ.get(limits.ACTION_SOURCE_ENV) == "panel" else "cli"
+    try:
+        syslog.openlog(ctx.proto.package, 0, syslog.LOG_DAEMON)
+        syslog.syslog(syslog.LOG_INFO if result == "ok" else syslog.LOG_WARNING,
+                      f"action={action.replace(' ', '.')} result={result} source={source}")
+        syslog.closelog()
+    except OSError:
+        pass                                    # no syslog socket: the command itself still works
+
+
 # ---------- dispatch ----------
 def dispatch(ctx, a):
     cmd = ALIASES.get(a.cmd, a.cmd)
@@ -653,11 +696,19 @@ def main(proto_name: str, argv=None) -> int:
         return EXIT_USAGE if e.code else EXIT_OK
     resolve_lang(ctx, a)
     ui.set_mode(json_mode=a.json, yes=a.yes, check=a.check)
+    action = action_of(a, ALIASES.get(a.cmd, a.cmd)) if os.geteuid() == 0 else None
     try:
-        return dispatch(ctx, a)
+        rc = dispatch(ctx, a)
+        if action:
+            journal(ctx, action, "ok" if rc == EXIT_OK else f"exit{rc}")
+        return rc
     except Quit:
+        if action:
+            journal(ctx, action, "cancelled")
         return EXIT_OK
     except Fail as e:
+        if action:
+            journal(ctx, action, e.key)
         msg = t(e.key, *e.args_)
         if a.json:
             print(system.json_dumps({"schema": JSON_SCHEMA, "error": e.key, "message": msg, **e.extra}),
@@ -666,6 +717,8 @@ def main(proto_name: str, argv=None) -> int:
             print(t("error", msg), file=sys.stderr)
         return e.code
     except (OSError, subprocess.CalledProcessError) as e:
+        if action:
+            journal(ctx, action, "os_error" if isinstance(e, OSError) else "cmd_failed")
         # unexpected command or file failure: a clear message (JSON on stderr) instead of a traceback
         if isinstance(e, subprocess.CalledProcessError):
             detail = ((e.stderr or "").strip().splitlines() or [f"exit {e.returncode}"])[-1]

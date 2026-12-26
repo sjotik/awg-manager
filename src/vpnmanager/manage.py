@@ -62,6 +62,11 @@ VALIDATORS = {
 }
 
 
+def config_keys_all() -> list:
+    """Every config key of either protocol (for the journal: a key is logged only if it is a known word)."""
+    return CONFIG_KEYS + CASCADE_KEYS
+
+
 def config_keys(ctx) -> list:
     return CONFIG_KEYS + (CASCADE_KEYS if ctx.proto.cascade else [])
 

@@ -114,6 +114,13 @@ M add dnsy --dns 8.8.4.4 --keepalive 7 >/dev/null 2>&1; M reissue dnsy -y >/dev/
 check "reissue сохраняет DNS и keepalive, заданные при add" srv "grep -qx 'DNS = 8.8.4.4' $ROOT/clients/dnsy.conf && grep -qx 'PersistentKeepalive = 7' $ROOT/clients/dnsy.conf"
 M remove dnsy -y >/dev/null 2>&1
 
+section "журнал: изменяющие команды — только действие"
+log=$(srv "journalctl -t $PKG -o cat --no-pager")
+check "журнал: add, reissue, remove записаны" bash -c "grep -q 'action=add result=ok source=cli' <<< \"\$1\" && grep -q 'action=reissue result=ok' <<< \"\$1\" && grep -q 'action=remove result=ok' <<< \"\$1\"" _ "$log"
+check "журнал: отказ записан с кодом ошибки" bash -c "grep -q 'action=rename result=' <<< \"\$1\" && grep 'action=rename' <<< \"\$1\" | grep -qv 'result=ok'" _ "$log"
+check "журнал: без имён клиентов, адресов и значений" bash -c "! grep -qE 'dnsy|phone|8\.8\.4\.4|PublicKey|PrivateKey' <<< \"\$1\"" _ "$log"
+eq "$(srv "journalctl -t $PKG -o cat --no-pager | grep -c 'action=list\|action=show\|action=stats'")" 0 "журнал: чтение не пишется"
+
 section "status"
 out=$(M status 2>&1)
 check "status: служба, сервер, клиенты, ufw, сбор" bash -c "grep -q '^Служба .*active' <<< \"\$1\" && grep -q '51888/udp' <<< \"\$1\" && grep -q 'правило порта ✓' <<< \"\$1\" && grep -q 'каждые 1h' <<< \"\$1\"" _ "$out"
