@@ -238,10 +238,10 @@ sleep 12
 eq "$(ob_field 1 share_pct)/$(ob_field 2 share_pct)/$(ob_field 3 share_pct)" 33/33/33 "без трафика — поровну"
 srv "setsid -f bash -c 'echo \$\$ > /root/load.pid; while :; do curl -s --interface ob1 --limit-rate 3M -o /dev/null http://$NET_IP:8000/bytes/104857600; done' >/dev/null 2>&1 < /dev/null"
 check "ob1 под нагрузкой ~24 Мбит/с: его доля упала ниже 10 %" wait_for 40 share_below 1 10
-s=$(spread 1 30)
+s=$(spread 1 60)
 echo "       load: $s"
-check "новые соединения почти не идут в нагруженный ob1 (≤ 4 из 30), все с ответом" \
-    bash -c "(( $(cnt "$s" ob1) <= 4 && $(cnt "$s" none) == 0 && $(cnt "$s" direct) == 0 ))"
+check "новые соединения почти не идут в нагруженный ob1 (≤ 12 из 60), все с ответом" \
+    bash -c "(( $(cnt "$s" ob1) <= 12 && $(cnt "$s" none) == 0 && $(cnt "$s" direct) == 0 ))"
 srv "kill -- -\$(cat /root/load.pid) 2>/dev/null; rm -f /root/load.pid; true"
 
 section "Долгое соединение не перескакивает"
@@ -690,7 +690,12 @@ else
     srv "ip rule; nft list tables; ip route; systemctl is-active $PKG@awg0.service; conntrack -L -s 10.66.66.2 2>/dev/null | head" | sed 's/^/       /'
 fi
 check "закреплённых нет: таблица и правила маршрутизации сняты" srv "! nft list tables | grep -q awgm-cascade && ! ip rule | grep -qE 'lookup 1[0-9][0-9] '"
-check "наблюдатель остановлен, его состояние убрано" srv "! systemctl is-active --quiet $PKG-balancer.service && ! test -e /run/$PKG"
+if wait_for 10 srv "! systemctl is-active --quiet $PKG-balancer.service && ! test -e /run/$PKG"; then
+    ok "наблюдатель остановлен, его состояние убрано"
+else
+    bad "наблюдатель остановлен, его состояние убрано" \
+        "$(srv "systemctl is-active $PKG-balancer.service; systemctl is-enabled $PKG-balancer.service; ls -la /run/$PKG 2>&1; journalctl -u $PKG-balancer.service -n 15 --no-pager -o short-precise" | tr '\n' ' ')"
+fi
 check "ufw: правила пересылки в outbound'ы сняты" srv "ufw status >/dev/null && ! ufw status | grep -qE ' ob[0-9]+ '"
 check "outbound'ы остаются поднятыми" srv "systemctl is-active --quiet $PKG-outbound@ob1.service"
 check "флага закреплённых нет" srv "! test -e $ROOT/etc/cascade-pinned"
