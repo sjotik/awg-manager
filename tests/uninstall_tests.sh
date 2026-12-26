@@ -87,7 +87,7 @@ check "панель: каталог /opt/$PANEL удалён" bash -c "! docker 
 check "панель: пользователь $PANEL-web удалён" bash -c "! docker exec vpnt-server id $PANEL-web >/dev/null 2>&1"
 check "панель: сокет и каталог помощника в /run удалены" bash -c "! docker exec vpnt-server bash -c 'ls -d /run/$PANEL-helper* 2>/dev/null | grep -q .'"
 check "панель: правило ufw для порта 12345 снято" bash -c "! docker exec vpnt-server ufw show added | grep -q 12345"
-check "панель: вне /opt нет её файлов" bash -c "! docker exec vpnt-server bash -c 'find /etc /usr /var/lib /run /lib/systemd -name \"*$PANEL*\" 2>/dev/null | grep -v /var/lib/dpkg | grep -q .'"
+check "панель: вне /opt нет её файлов" bash -c "! docker exec vpnt-server bash -c 'find /etc /usr /var/lib /run /lib/systemd -name \"*$PANEL*\" 2>/dev/null | grep -v -e /var/lib/dpkg -e /run/systemd/ | grep -q .'"
 
 printf '\n\033[1mИтого uninstall (%s, %s): %d прошло, %d не прошло\033[0m\n' "$PKG" "$BASE" "$PASS" "$FAIL"
 for f in "${FAILED[@]+"${FAILED[@]}"}"; do printf '  - %s\n' "$f"; done

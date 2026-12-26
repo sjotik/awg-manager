@@ -106,7 +106,7 @@ check "наблюдатель: outbound жив" vm "for _ in \$(seq 1 20); do $P
 vm "firewall-cmd --reload >/dev/null; systemctl restart firewalld"
 check "после перезапуска firewalld каскад работает" wait_far
 check "таблица каскада на месте" vm "nft list table ip awgm-cascade >/dev/null"
-out=$(vm "$PKG cascade off 2>&1"); rc=$?
+out=$(vm "$PKG cascade off --to direct 2>&1"); rc=$?      # clients on the cascade route go direct
 eq "$rc" 0 "cascade off"
 check "после cascade off клиент за выход не ходит" no_far
 check "клиент снова выходит в интернет напрямую" internet

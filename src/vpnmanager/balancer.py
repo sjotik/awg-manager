@@ -40,7 +40,7 @@ from .i18n import t
 from .util import Fail, atomic_write, run
 
 FAIL_N = 3                      # failed probes in a row → dead
-OK_N = 6                        # good probes in a row → alive again (~30 s): a flapping outbound gets no new connections
+OK_N = 6                        # good probes in a row → alive again (~30 s, keeps a flapping one out)
 ICMP_TIMEOUT = 1.0
 TCP_TIMEOUT = 2.0
 TCP_PORT = 443
