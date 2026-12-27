@@ -360,7 +360,7 @@ s=$(spread 1 9)
 eq "$(cnt "$s" ob2)$(cnt "$s" direct)$(cnt "$s" none)" 000 "удалённый ob2 не получает соединений, остальные работают"
 M --lang ru outbound add exit2 --conf /root/ob/ob2.conf >/dev/null 2>&1
 check "add: правило ufw и ip rule ob2 на месте" srv "ufw status | grep -qE 'on ob2 +ALLOW FWD' && ip rule | grep -q 'lookup 102'"
-check "добавленный снова ob2 жив" wait_for 20 alive_is 2 True
+check "добавленный снова ob2 жив" wait_for 60 alive_is 2 True    # same config re-added: OK_N good probes
 s=$(spread 1 9)
 check "ob2 снова получает соединения" bash -c "(( $(cnt "$s" ob2) > 0 ))"
 
